@@ -16,7 +16,9 @@ cmake --build build-millrace --target llama-server llama-bench -j 4
 
 ## Matched coding replay
 
-Run one server at a time. The launcher uses the existing GGUF pair under `~/models/qwen4-35b-a3b-uncensored/`, a 65,536-token slot, four pinned physical cores for batch and generation, an 896 MiB expert cache, two DFlash2 draft tokens, and a user service capped at 21 GiB with zero swap allowance. `MILLRACE_MODELS` overrides the model directory. Run the resident profile with enough available RAM for the roughly 19 GiB process. For a disk-backed smoke test set `MILLRACE_LOAD_MODE=mmap` for each comparison run.
+Run one server at a time. The launcher uses the existing GGUF pair under `~/models/qwen4-35b-a3b-uncensored/`, a 65,536-token slot, four pinned physical cores for batch and generation, two DFlash2 draft tokens, and a user service capped at 21 GiB with zero swap allowance. `MILLRACE_MODELS` overrides the model directory.
+
+With at least 20 GiB of available RAM it selects resident loading with an 896 MiB expert cache. With less available RAM it selects memory mapping with a 768 MiB cache. The resident threshold allows for the roughly 19 GiB Qwen4 process. The 768 MiB setting left VRAM headroom for the active desktop in local tests. Set `MILLRACE_LOAD_MODE` and `MILLRACE_CACHE_MIB` explicitly when comparing runs. `MILLRACE_CACHE_CPU_SHARE` sets the share of remaining cache misses computed by the CPU.
 
 ```sh
 mkdir -p .millrace
@@ -33,6 +35,17 @@ rg 'millrace_profile:' .millrace/profile.log
 ```
 
 The probe sends the exact token IDs from the earlier LRU coding test and records the generated token IDs, draft counts and timings. The default asks for 256 output tokens. Compare with the stock binary passed to the same launcher. For throughput comparisons use profiling disabled, keep the same load mode and clock policy, and repeat both run orders. Use `--output-tokens` to shorten a smoke test.
+
+## Expert I/O experiments
+
+`MILLRACE_PREFETCH_EXPERTS=1` asks the kernel to read the selected host experts as soon as their routes are known. `MILLRACE_STAGE_EXPERTS=1` gives each device with an expert cache up to 16 MiB of pinned host memory to queue uploads without a synchronous pageable copy for each expert. Both settings are opt-in.
+
+```sh
+MILLRACE_PREFETCH_EXPERTS=1 MILLRACE_STAGE_EXPERTS=1 \
+  millrace/serve-qwen4.sh build-millrace/bin/llama-server
+```
+
+`MILLRACE_SLOT_DIR` enables slot snapshots in the given directory for a near-full context replay. The control and the optimized server can restore the same slot before receiving an identical continuation.
 
 ## Timing fields
 

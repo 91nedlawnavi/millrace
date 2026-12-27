@@ -3,6 +3,7 @@
 #include "llama-graph.h"
 #include "llama-impl.h"
 #include "llama-memory.h"
+#include "llama-mmap.h"
 #include "llama-model.h"
 
 #include "ggml-cpp.h"
@@ -18,6 +19,11 @@
 #include <vector>
 
 namespace {
+
+static bool millrace_enabled(const char * variable) {
+    const char * value = std::getenv(variable);
+    return value && std::strcmp(value, "1") == 0;
+}
 
 // ClassLRU: one LRU list per frequency class, over the experts of a group of layers
 // slot_map[il][e] is the slot of expert e of layer il, n_slots or later if not cached, the host slot map tensor
@@ -336,6 +342,7 @@ struct llama_moe_cache::impl {
         ggml_context_ptr ctx;
         ggml_backend_buffer_ptr buf;
         size_t buf_size = 0;
+        ggml_backend_buffer_ptr upload_stage;
     };
 
     // layers of the same device with the same expert tensor layout share the banks and the LRU of a group
@@ -379,6 +386,7 @@ struct llama_moe_cache::impl {
     };
 
     static constexpr int64_t max_batch = 32;
+    static constexpr size_t upload_stage_size = 16 * 1024 * 1024;
 
     int32_t n_expert_used;
 
@@ -395,6 +403,7 @@ struct llama_moe_cache::impl {
     std::vector<int32_t> ids;
     std::vector<moe_cache_lru::fill> fills;
     std::vector<moe_cache_lru::fill> cpu;
+    bool prefetch_experts = false;
 
     float    cpu_share = 0.0f;
     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
@@ -413,6 +422,8 @@ struct llama_moe_cache::impl {
 
     impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
+        prefetch_experts = millrace_enabled("MILLRACE_PREFETCH_EXPERTS");
+        const bool stage_experts = millrace_enabled("MILLRACE_STAGE_EXPERTS");
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
             if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
@@ -670,6 +681,17 @@ struct llama_moe_cache::impl {
             if (!no_alloc) {
                 ggml_backend_buffer_clear(d.buf.get(), 0);
                 d.buf_size = ggml_backend_buffer_get_size(d.buf.get());
+                if (stage_experts) {
+                    ggml_backend_buffer_type_t pinned = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(d.backend));
+                    if (pinned != nullptr) {
+                        ggml_backend_buffer_ptr staging(ggml_backend_buft_alloc_buffer(pinned, upload_stage_size));
+                        if (staging && ggml_backend_buffer_get_type(staging.get()) == pinned) {
+                            LLAMA_LOG_INFO("%s: %s MoE pinned upload stage = %zu MiB\n", __func__,
+                                    ggml_backend_name(d.backend), upload_stage_size / (1024 * 1024));
+                            d.upload_stage = std::move(staging);
+                        }
+                    }
+                }
             }
         }
         buf_host = llama_memory_bufs::alloc_buf(ctx_host.get(), buft_host, no_alloc, "MoE cache slot maps");
@@ -921,6 +943,24 @@ struct llama_moe_cache::impl {
         if (!g.lru.plan(il, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
         }
+
+        // Issue reads for this layer's host experts before the CPU and GPU consume the weights.
+        if (prefetch_experts && (!cpu.empty() || !fills.empty())) {
+            llama_memory_ranges ranges;
+            ranges.reserve(l.experts.size() * (cpu.size() + fills.size()));
+            for (const auto * w : l.experts) {
+                const auto * data = static_cast<const uint8_t *>(w->data);
+                const size_t stride = w->nb[2];
+                for (const auto & f : cpu) {
+                    ranges.push_back({ data + f.expert * stride, stride });
+                }
+                for (const auto & f : fills) {
+                    ranges.push_back({ data + f.expert * stride, stride });
+                }
+            }
+            llama_prefetch(std::move(ranges));
+        }
+
         if (has_cpu) {
             int32_t * cpu_map = (int32_t *) l.cpu_map->data;
             for (int32_t e : l.cpu_experts) {
@@ -933,6 +973,19 @@ struct llama_moe_cache::impl {
             }
         }
 
+        // The route readback sync above has finished the previous layer's transfers before we reuse its stage.
+        auto & stage_buffer = devices[g.id].upload_stage;
+        auto * stage = stage_buffer ? static_cast<uint8_t *>(ggml_backend_buffer_get_base(stage_buffer.get())) : nullptr;
+        size_t staged = 0;
+        auto upload = [&](ggml_tensor * tensor, const void * data, size_t offset, size_t bytes) {
+            if (stage && bytes <= upload_stage_size - staged) {
+                std::memcpy(stage + staged, data, bytes);
+                data = stage + staged;
+                staged += GGML_PAD(bytes, 64);
+            }
+            ggml_backend_tensor_set_async(backend, tensor, data, offset, bytes);
+        };
+
         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
         size_t bytes = 0;
         for (size_t ip = 0; ip < l.experts.size(); ++ip) {
@@ -944,13 +997,13 @@ struct llama_moe_cache::impl {
                 while (i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n) {
                     n++;
                 }
-                ggml_backend_tensor_set_async(backend, bank, (const uint8_t *) w->data + fills[i].expert*expert_size, fills[i].slot*expert_size, n*expert_size);
+                upload(bank, (const uint8_t *) w->data + fills[i].expert*expert_size, fills[i].slot*expert_size, n*expert_size);
                 bytes += n*expert_size;
                 for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
                     if (ggml_tensor * scale_bank = g.scale_banks[ip][k]) {
                         const int64_t rows = g.scale_rows[ip][k];
                         const size_t scale_size = rows*sizeof(float);
-                        ggml_backend_tensor_set_async(backend, scale_bank, l.scales[ip][k].data() + fills[i].expert*rows, fills[i].slot*scale_size, n*scale_size);
+                        upload(scale_bank, l.scales[ip][k].data() + fills[i].expert*rows, fills[i].slot*scale_size, n*scale_size);
                         bytes += n*scale_size;
                     }
                 }
@@ -965,7 +1018,7 @@ struct llama_moe_cache::impl {
         st.bytes  += bytes;
 
         // the next copy synchronizes the backend before it changes the slot map again
-        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+        upload(dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
 
         return true;
     }
@@ -1092,6 +1145,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
     for (const auto & d : pimpl->devices) {
         if (d.buf) {
             res[ggml_backend_buffer_get_type(d.buf.get())] += d.buf_size;
+        }
+        if (d.upload_stage) {
+            res[ggml_backend_buffer_get_type(d.upload_stage.get())] += ggml_backend_buffer_get_size(d.upload_stage.get());
         }
     }
     if (pimpl->buf_host) {
