@@ -1,6 +1,6 @@
 # Millrace
 
-Millrace is a local llama.cpp fork for Qwen4-35B-A3B Q4_K_M on the i3-10105F and 4 GB RX 6500 XT. It starts at `197fb0673dd5a1d5fd853b8ffc90d6dd5ef9932c`, the revision used for the homelab's Vulkan expert-cache and DFlash2 benchmarks. The first milestone adds scheduler profiling to guide CPU and GPU overlap experiments.
+Millrace is a local llama.cpp fork for Qwen4-35B-A3B Q4_K_M on the i3-10105F and 4 GB RX 6500 XT. It starts at `197fb0673dd5a1d5fd853b8ffc90d6dd5ef9932c`, the revision used for the homelab's Vulkan expert-cache and DFlash2 benchmarks. The [reference benchmarks](benchmarks.md) cover cold and warm coding, CPU use, and a near-64K tool workflow.
 
 ## Build
 
@@ -16,7 +16,7 @@ cmake --build build-millrace --target llama-server llama-bench -j 4
 
 ## Matched coding replay
 
-Run one server at a time. The launcher uses the existing GGUF pair under `~/models/qwen4-35b-a3b-uncensored/`, a 65,536-token slot, four pinned physical cores for batch and generation, two DFlash2 draft tokens, and a user service capped at 21 GiB with zero swap allowance. `MILLRACE_MODELS` overrides the model directory.
+Run one server at a time. The launcher uses the existing GGUF pair under `~/models/qwen4-35b-a3b-uncensored/`, a 65,536-token slot, four pinned physical cores for batch and generation, two DFlash2 draft tokens, and a user service capped at 21 GiB with zero swap allowance. `MILLRACE_MODELS` overrides the model directory. It must contain `Qwen4-35B-A3B-Q4_K_M.gguf` and `Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf`. The reference target identifies as `Qwen4-35B-A3B-UNCENSORED` by dealignai and is 37,449,203,072 bytes. The reference [drafter GGUF](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF/tree/66d7eb473e4a26ce6331e7cf78a2551b439e341a) is provided separately.
 
 With at least 20 GiB of available RAM it selects resident loading with an 896 MiB expert cache. With less available RAM it selects memory mapping with a 768 MiB cache. The resident threshold allows for the roughly 19 GiB Qwen4 process. The 768 MiB setting left VRAM headroom for the active desktop in local tests. Set `MILLRACE_LOAD_MODE` and `MILLRACE_CACHE_MIB` explicitly when comparing runs. `MILLRACE_CACHE_CPU_SHARE` sets the share of remaining cache misses computed by the CPU.
 
