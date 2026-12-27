@@ -49,6 +49,16 @@ MILLRACE_PREFETCH_EXPERTS=1 MILLRACE_STAGE_EXPERTS=1 \
 
 For builds that use GNU OpenMP, set `GOMP_SPINCOUNT` on the launcher to adjust how long worker threads spin before sleeping. In two warm coding replays, `GOMP_SPINCOUNT=10000` cut CPU time from 49.72 to 30.77 seconds per request and changed generation from 14.55 to 14.04 tokens/s. Compare latency on your workload before adopting a value.
 
+## Adaptive expert cache experiment
+
+`MILLRACE_ADAPTIVE_CACHE=1` uses a 0.95 CPU share of cache misses for the first 16 cache lookups of each layer, then 0.995. The count includes startup warmup and lasts for the lifetime of the cache. The existing fill policy applies while slots are empty. With the experiment enabled, `MILLRACE_CACHE_CPU_SHARE` overrides the final CPU share and caps the initial share.
+
+```sh
+MILLRACE_ADAPTIVE_CACHE=1 millrace/serve-qwen4.sh build-millrace/bin/llama-server
+```
+
+The reference desktop tests returned different greedy tokens and accepted fewer drafts with this schedule. Compare generated token IDs, draft acceptance and wall time across matched requests. Start a fresh server for each run to measure the initial schedule.
+
 ## Timing fields
 
 `MILLRACE_PROFILE=1` emits process-lifetime scheduler totals at orderly shutdown. Logs group each scheduler instance by backend and include warmup. All durations are host wall time in microseconds.

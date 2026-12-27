@@ -25,7 +25,12 @@ if [[ $load_mode == mmap ]]; then
     default_cache_mib=768
 fi
 cache_mib=${MILLRACE_CACHE_MIB:-$default_cache_mib}
-cpu_share=${MILLRACE_CACHE_CPU_SHARE:-0.985}
+adaptive_cache=${MILLRACE_ADAPTIVE_CACHE:-0}
+default_cpu_share=0.985
+if [[ $adaptive_cache == 1 ]]; then
+    default_cpu_share=0.995
+fi
+cpu_share=${MILLRACE_CACHE_CPU_SHARE:-$default_cpu_share}
 slot_args=(--no-slots)
 if [[ -n ${MILLRACE_SLOT_DIR:-} ]]; then
     slot_args=(--slots --slot-save-path "$(realpath -e "$MILLRACE_SLOT_DIR")")
@@ -49,6 +54,7 @@ fi
 printf 'Millrace Qwen4 loading mode %s, expert cache %s MiB\n' "$load_mode" "$cache_mib" >&2
 exec systemd-run --user --unit=millrace-qwen4.service --wait --pipe --collect \
     --setenv="MILLRACE_PROFILE=${MILLRACE_PROFILE:-0}" \
+    --setenv="MILLRACE_ADAPTIVE_CACHE=$adaptive_cache" \
     --setenv="MILLRACE_PREFETCH_EXPERTS=${MILLRACE_PREFETCH_EXPERTS:-0}" \
     --setenv="MILLRACE_STAGE_EXPERTS=${MILLRACE_STAGE_EXPERTS:-0}" \
     "${openmp_env[@]}" \

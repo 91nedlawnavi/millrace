@@ -366,6 +366,7 @@ struct llama_moe_cache::impl {
         ggml_tensor * cpu_map  = nullptr;   // I32 [1, n_expert] in host memory, if cpu_share > 0
         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
+        int32_t learning_lookups = 0;
         int32_t n_used = 0;                 // experts selected per token by the graph, set by build_lookup
         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
         std::vector<std::array<std::vector<float>, LLAMA_MOE_CACHE_SCALE_COUNT>> scales;
@@ -387,6 +388,8 @@ struct llama_moe_cache::impl {
 
     static constexpr int64_t max_batch = 32;
     static constexpr size_t upload_stage_size = 16 * 1024 * 1024;
+    static constexpr int32_t learning_lookups = 16;
+    static constexpr uint32_t learning_cpu_share_q = 62259; // 0.95 in 1/65536
 
     int32_t n_expert_used;
 
@@ -542,6 +545,13 @@ struct llama_moe_cache::impl {
 
         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
         cpu_share_q = (uint32_t) std::lround(cpu_share*65536.0f);
+        if (!no_alloc && cpu_share_q > learning_cpu_share_q && millrace_enabled("MILLRACE_ADAPTIVE_CACHE")) {
+            for (layer & l : layers) {
+                l.learning_lookups = learning_lookups;
+            }
+            LLAMA_LOG_INFO("%s: adaptive MoE CPU share: 0.95 for the first %d lookups per layer, then %.3f\n",
+                    __func__, learning_lookups, this->cpu_share);
+        }
         if (const char * path = getenv("LLAMA_MOE_CACHE_TRACE"); path != nullptr && *path != '\0') {
             trace = fopen(path, "wb");
             if (trace == nullptr) {
@@ -933,7 +943,8 @@ struct llama_moe_cache::impl {
         }
 
         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
-        const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
+        const uint32_t layer_share_q = l.learning_lookups > 0 ? learning_cpu_share_q : cpu_share_q;
+        const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? layer_share_q : 0;
         auto n_cpu = [&](size_t n_miss) {
             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
             l.cpu_acc = acc & 0xffff;
@@ -942,6 +953,9 @@ struct llama_moe_cache::impl {
         size_t n_hit = 0;
         if (!g.lru.plan(il, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
+        }
+        if (l.learning_lookups > 0) {
+            --l.learning_lookups;
         }
 
         // Issue reads for this layer's host experts before the CPU and GPU consume the weights.
