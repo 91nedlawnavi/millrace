@@ -30,6 +30,10 @@ slot_args=(--no-slots)
 if [[ -n ${MILLRACE_SLOT_DIR:-} ]]; then
     slot_args=(--slots --slot-save-path "$(realpath -e "$MILLRACE_SLOT_DIR")")
 fi
+openmp_env=()
+if [[ -n ${GOMP_SPINCOUNT:-} ]]; then
+    openmp_env=(--setenv="GOMP_SPINCOUNT=$GOMP_SPINCOUNT")
+fi
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}
 
@@ -47,6 +51,7 @@ exec systemd-run --user --unit=millrace-qwen4.service --wait --pipe --collect \
     --setenv="MILLRACE_PROFILE=${MILLRACE_PROFILE:-0}" \
     --setenv="MILLRACE_PREFETCH_EXPERTS=${MILLRACE_PREFETCH_EXPERTS:-0}" \
     --setenv="MILLRACE_STAGE_EXPERTS=${MILLRACE_STAGE_EXPERTS:-0}" \
+    "${openmp_env[@]}" \
     -p MemoryMax=21G -p MemorySwapMax=0 -p OOMScoreAdjust=700 -p LimitCORE=0 \
     "$server" -m "$target" -md "$draft" --alias qwen4-35b-a3b \
     --host 127.0.0.1 --port "$port" --no-ui "${slot_args[@]}" \

@@ -47,6 +47,8 @@ MILLRACE_PREFETCH_EXPERTS=1 MILLRACE_STAGE_EXPERTS=1 \
 
 `MILLRACE_SLOT_DIR` enables slot snapshots in the given directory for a near-full context replay. The control and the optimized server can restore the same slot before receiving an identical continuation.
 
+For builds that use GNU OpenMP, set `GOMP_SPINCOUNT` on the launcher to adjust how long worker threads spin before sleeping. In two warm coding replays, `GOMP_SPINCOUNT=10000` cut CPU time from 49.72 to 30.77 seconds per request and changed generation from 14.55 to 14.04 tokens/s. Compare latency on your workload before adopting a value.
+
 ## Timing fields
 
 `MILLRACE_PROFILE=1` emits process-lifetime scheduler totals at orderly shutdown. Logs group each scheduler instance by backend and include warmup. All durations are host wall time in microseconds.
