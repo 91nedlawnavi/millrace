@@ -14,12 +14,14 @@
 #include "ggml-impl.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -1194,6 +1196,33 @@ struct ggml_backend_sched_split {
     struct ggml_cgraph graph;
 };
 
+struct millrace_backend_profile {
+    std::string name;
+    int64_t splits = 0;
+    int64_t input_us = 0;
+    int64_t prefetch_us = 0;
+    int64_t weight_us = 0;
+    int64_t weight_callback_us = 0;
+    int64_t compute_call_us = 0;
+    int64_t transition_wait_us = 0;
+    int64_t sync_us = 0;
+};
+
+class millrace_scope_timer {
+public:
+    explicit millrace_scope_timer(int64_t * total) : total(total), start(total ? ggml_time_us() : 0) {}
+
+    ~millrace_scope_timer() {
+        if (total) {
+            *total += ggml_time_us() - start;
+        }
+    }
+
+private:
+    int64_t * total;
+    int64_t start;
+};
+
 struct ggml_backend_sched {
     bool is_reset; // true if the scheduler has been reset since the last graph split
     bool is_alloc;
@@ -1203,6 +1232,7 @@ struct ggml_backend_sched {
     ggml_backend_t backends[GGML_SCHED_MAX_BACKENDS];
     ggml_backend_buffer_type_t bufts[GGML_SCHED_MAX_BACKENDS];
     ggml_gallocr_t galloc;
+    millrace_backend_profile * profile;
 
     // hash map of the nodes in the graph
     struct ggml_hash_set  hash_set;
@@ -2200,9 +2230,11 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         ggml_backend_synchronize(split_backend);
     }
 
-    if (sched->callback_copy != NULL && ggml_backend_sched_is_host_weight(input) &&
-        sched->callback_copy(split_backend, input, input_cpy, &split->graph, sched->callback_copy_user_data)) {
-        return false;
+    if (sched->callback_copy != NULL && ggml_backend_sched_is_host_weight(input)) {
+        millrace_scope_timer timer(sched->profile ? &sched->profile[split_backend_id].weight_callback_us : nullptr);
+        if (sched->callback_copy(split_backend, input, input_cpy, &split->graph, sched->callback_copy_user_data)) {
+            return false;
+        }
     }
 
     // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
@@ -2290,10 +2322,15 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         struct ggml_backend_sched_split * split = &splits[split_id];
         int split_backend_id = split->backend_id;
         ggml_backend_t split_backend = sched->backends[split_backend_id];
+        auto * profile = sched->profile ? &sched->profile[split_backend_id] : nullptr;
+        if (profile) {
+            ++profile->splits;
+        }
 
         // ensure the previous split's async work has completed before we start
         // this split, the allocator may have reused buffer regions across splits
         if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
+            millrace_scope_timer timer(sched->profile ? &sched->profile[prev_backend_id].transition_wait_us : nullptr);
             if (sched->events[prev_backend_id][sched->cur_copy] != NULL) {
                 ggml_backend_event_synchronize(sched->events[prev_backend_id][sched->cur_copy]);
             } else {
@@ -2303,28 +2340,38 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
 
         // copy the input tensors to the split backend
         // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
-        bool host_read_pending = false;
-        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
-            struct ggml_tensor * input = split->inputs[input_id];
-            if (!ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
-                host_read_pending |= ggml_backend_sched_copy_input(sched, split, input);
+        {
+            millrace_scope_timer timer(profile ? &profile->input_us : nullptr);
+            bool host_read_pending = false;
+            for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+                struct ggml_tensor * input = split->inputs[input_id];
+                if (!ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
+                    host_read_pending |= ggml_backend_sched_copy_input(sched, split, input);
+                }
             }
-        }
-        // the host data of async copies can be overwritten by later splits or by the user after this function returns
-        if (host_read_pending) {
-            ggml_backend_synchronize(split_backend);
+            // the host data of async copies can be overwritten by later splits or by the user after this function returns
+            if (host_read_pending) {
+                ggml_backend_synchronize(split_backend);
+            }
         }
         // after the copies above, which may read host memory reused by the copies of the next split
         // before the weights, whose copy callback may queue large uploads
-        ggml_backend_sched_prefetch_inputs(sched, split_id);
-        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
-            struct ggml_tensor * input = split->inputs[input_id];
-            if (ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
-                ggml_backend_sched_copy_input(sched, split, input);
+        {
+            millrace_scope_timer timer(profile ? &profile->prefetch_us : nullptr);
+            ggml_backend_sched_prefetch_inputs(sched, split_id);
+        }
+        {
+            millrace_scope_timer timer(profile ? &profile->weight_us : nullptr);
+            for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+                struct ggml_tensor * input = split->inputs[input_id];
+                if (ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
+                    ggml_backend_sched_copy_input(sched, split, input);
+                }
             }
         }
 
         if (!sched->callback_eval) {
+            millrace_scope_timer timer(profile ? &profile->compute_call_us : nullptr);
             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
             if (ec != GGML_STATUS_SUCCESS) {
                 return ec;
@@ -2347,7 +2394,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
 
                 struct ggml_cgraph gv = ggml_graph_view(&split->graph, j0, j1 + 1);
 
-                enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &gv);
+                enum ggml_status ec;
+                {
+                    millrace_scope_timer timer(profile ? &profile->compute_call_us : nullptr);
+                    ec = ggml_backend_graph_compute_async(split_backend, &gv);
+                }
                 if (ec != GGML_STATUS_SUCCESS) {
                     return ec;
                 }
@@ -2386,6 +2437,15 @@ ggml_backend_sched_t ggml_backend_sched_new(
     GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
 
     struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
+
+    const char * profile = getenv("MILLRACE_PROFILE");
+    if (profile && strcmp(profile, "1") == 0) {
+        ggml_time_init();
+        sched->profile = new millrace_backend_profile[n_backends];
+        for (int b = 0; b < n_backends; b++) {
+            sched->profile[b].name = ggml_backend_name(backends[b]);
+        }
+    }
 
     const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
     sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
@@ -2454,6 +2514,21 @@ ggml_backend_sched_t ggml_backend_sched_new(
 void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     if (sched == NULL) {
         return;
+    }
+    if (sched->profile) {
+        for (int b = 0; b < sched->n_backends; b++) {
+            const auto & p = sched->profile[b];
+            if (p.splits == 0) {
+                continue;
+            }
+            GGML_LOG_INFO("millrace_profile: scheduler=%p backend=%s splits=%" PRId64
+                    " input_us=%" PRId64 " prefetch_us=%" PRId64 " weight_us=%" PRId64
+                    " weight_callback_us=%" PRId64 " compute_call_us=%" PRId64
+                    " transition_wait_us=%" PRId64 " sync_us=%" PRId64 "\n",
+                    (void *) sched, p.name.c_str(), p.splits, p.input_us, p.prefetch_us, p.weight_us,
+                    p.weight_callback_us, p.compute_call_us, p.transition_wait_us, p.sync_us);
+        }
+        delete[] sched->profile;
     }
     for (int b = 0; b < sched->n_backends; b++) {
         for (int c = 0; c < sched->n_copies; c++) {
@@ -2569,6 +2644,7 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
 void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
     GGML_ASSERT(sched);
     for (int i = 0; i < sched->n_backends; i++) {
+        millrace_scope_timer timer(sched->profile ? &sched->profile[i].sync_us : nullptr);
         ggml_backend_synchronize(sched->backends[i]);
     }
     if (!sched->is_alloc) {

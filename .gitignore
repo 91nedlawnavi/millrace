@@ -43,6 +43,7 @@
 
 /tags
 /.build/
+/.millrace/
 /build*
 /release
 /debug
