@@ -27,3 +27,17 @@ All 16 focused cases passed on the RX 6500 XT with the combined experimental bui
 Set `MILLRACE_BATCH_EXPERTS=1` to map two to eight verification tokens onto the dispatch Y dimension. Each token has eight routes. The shader recovers the token and route independently, including when the ID tensor is a strided view. Only unfused Q4_K and Q6_K matrix-vector dispatches with eight routes use this path. Scale and bias fusions retain the original dispatch loop.
 
 All 16 focused cases above passed with batching enabled on the same Radeon. Launch counts in the table are estimates for eligible projections. Other parts of the graph still dispatch separately.
+
+## Paired AVX2 dot products
+
+`MILLRACE_PAIR_Q4=1` enables an x86-64 AVX2/FMA path for Q4_K host experts with 512 or 2,048 input elements, eight routes, F32 activations and up to three tokens. If a chunk has two activations for the same expert, the kernel unpacks each weight block once and maintains two accumulators. It retains the normal Q8_K activation quantization and summation order. Single activations, triples in one chunk and Q6_K use the original dot products.
+
+On the i3-10105F, 72 synthetic tensor outputs matched the baseline byte for byte (16,809,984 bytes). Fixtures included masked routes, shared routes, four and eight threads, the three projection shapes below, and batches up to nine tokens. A separate [paired timing test](benchmarks/qwen4-2026-12-28-cpu.csv) loaded both libraries into one process, alternating which library went first. The four physical cores used `GOMP_SPINCOUNT=10000`. Each timed pair consisted of 128 calls per arm with 256 experts. For token t and route r, every fourth route was masked and other expert IDs advanced by four per token and 19 per call, modulo 256. The final tensors matched after every pair.
+
+| Weight, input width, output rows | 1 token | 2 tokens | 3 tokens |
+| --- | ---: | ---: | ---: |
+| Q4_K, 2048, 512 | +0.58% | -4.92% | -7.36% |
+| Q4_K, 512, 2048 | +0.37% | -2.21% | -11.04% |
+| Q6_K, 512, 2048 | -0.12% | +0.56% | +0.63% |
+
+Entries are the median of eight paired changes in operation time. Negative means faster. The single-token and Q6_K rows measure variation in the fallback path. Actual gains depend on how often exactly two activations share a host expert and how much of that work overlaps the GPU.

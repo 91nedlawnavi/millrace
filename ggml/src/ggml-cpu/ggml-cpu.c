@@ -1572,6 +1572,10 @@ struct mmid_row_mapping {
     int32_t i2;
 };
 
+#if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+static bool millrace_pair_q4 = false;
+#endif
+
 static void ggml_compute_forward_mul_mat_id_one_chunk(
     struct ggml_tensor * dst,
     const struct ggml_tensor * src0,
@@ -1594,6 +1598,23 @@ static void ggml_compute_forward_mul_mat_id_one_chunk(
 
     ggml_vec_dot_t const vec_dot      = type_traits_cpu[type].vec_dot;
     enum ggml_type const vec_dot_type = type_traits_cpu[type].vec_dot_type;
+
+#if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+    // Share the unpacked Q4_K weights when two verification tokens use the same expert.
+    if (millrace_pair_q4 && type == GGML_TYPE_Q4_K && src1->type == GGML_TYPE_F32 && ir1_end - ir1_start == 2 &&
+            ids->ne[0] == 8 && ids->ne[1] <= 3 && (ne00 == 512 || ne00 == 2048)) {
+        const struct mmid_row_mapping a = MMID_MATRIX_ROW(cur_a, ir1_start);
+        const struct mmid_row_mapping b = MMID_MATRIX_ROW(cur_a, ir1_start + 1);
+        const char * ya = (const char *) wdata + (a.i1 % ne11 + a.i2*ne11)*row_size;
+        const char * yb = (const char *) wdata + (b.i1 % ne11 + b.i2*ne11)*row_size;
+        float * da = (float *) ((char *) dst->data + a.i1*nb1 + a.i2*nb2);
+        float * db = (float *) ((char *) dst->data + b.i1*nb1 + b.i2*nb2);
+        for (int64_t row = ir0_start; row < ir0_end; ++row) {
+            ggml_vec_dot_q4_K_q8_K_pair(ne00, da + row, db + row, src0_cur + row*nb01, ya, yb);
+        }
+        return;
+    }
+#endif
 
     const int64_t blck_0 = 16;
     const int64_t blck_1 = 16;
@@ -4032,6 +4053,10 @@ void ggml_cpu_init(void) {
     static bool is_first_call = true;
 
     if (is_first_call) {
+#if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+        const char * pair_env = getenv("MILLRACE_PAIR_Q4");
+        millrace_pair_q4 = pair_env && strcmp(pair_env, "1") == 0;
+#endif
         // initialize GELU, Quick GELU, SILU and EXP F32 tables
         {
             const uint64_t t_start = ggml_time_us(); UNUSED(t_start);
