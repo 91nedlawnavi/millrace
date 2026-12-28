@@ -78,3 +78,5 @@ Copy and sync durations can include GPU work already queued. Compare the host bu
 ## Acceptance for an optimization
 
 Use the pinned stock build and the optimized build with identical weights, prompts, cache settings and output limits. Check exact greedy tokens and draft acceptance on the short coding fixture. Then replay a cold session near 65,000 input tokens with a recall check, a validated tool call and tool result, and a cached follow-up. Record cold prefill, cached time to first token, generation speed, total task time, storage reads, peak RAM and VRAM, swap and GPU evictions. Use repeated runs with exclusive access to inference resources before drawing a performance conclusion.
+
+See the [Qwen4 experiments](experiments.md) for the measured routing workload and replay procedure.
