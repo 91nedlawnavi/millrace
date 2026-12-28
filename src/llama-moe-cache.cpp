@@ -362,7 +362,7 @@ struct llama_moe_cache::impl {
     struct layer {
         int32_t ig = -1;                    // -1 if the layer is not cached
         ggml_tensor * slot_map = nullptr;   // I32 [1, n_expert] in host memory
-        ggml_tensor * slot_map_cpu = nullptr; // looked up in place of slot_map by the graphs with a CPU part, if cpu_share > 0, its data is not used
+        ggml_tensor * slot_map_cpu = nullptr; // looked up in place of slot_map by the graphs with a CPU part, if cpu_share > 0
         ggml_tensor * cpu_map  = nullptr;   // I32 [1, n_expert] in host memory, if cpu_share > 0
         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
@@ -407,6 +407,7 @@ struct llama_moe_cache::impl {
     std::vector<moe_cache_lru::fill> fills;
     std::vector<moe_cache_lru::fill> cpu;
     bool prefetch_experts = false;
+    bool skip_zero = false;
 
     float    cpu_share = 0.0f;
     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
@@ -425,6 +426,7 @@ struct llama_moe_cache::impl {
 
     impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
+        skip_zero = millrace_enabled("MILLRACE_SKIP_ZERO");
         prefetch_experts = millrace_enabled("MILLRACE_PREFETCH_EXPERTS");
         const bool stage_experts = millrace_enabled("MILLRACE_STAGE_EXPERTS");
         for (size_t i = 0; i < backends.size(); ++i) {
@@ -1032,7 +1034,18 @@ struct llama_moe_cache::impl {
         st.bytes  += bytes;
 
         // the next copy synchronizes the backend before it changes the slot map again
-        upload(dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+        const void * map = l.slot_map->data;
+        if (skip_zero && has_cpu && !cpu.empty() && n_tokens <= 8 && std::strncmp(ggml_backend_name(backend), "Vulkan", 6) == 0 &&
+                std::all_of(l.experts.begin(), l.experts.end(), [](const ggml_tensor * w) { return w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K; })) {
+            // Keep the LRU's zero slots intact. Only the device lookup needs the skip marker.
+            auto * masked = static_cast<int32_t *>(l.slot_map_cpu->data);
+            std::memcpy(masked, map, ggml_nbytes(l.slot_map));
+            for (const auto & f : cpu) {
+                masked[f.expert] = -1;
+            }
+            map = masked;
+        }
+        upload(dst, map, 0, ggml_nbytes(l.slot_map));
 
         return true;
     }

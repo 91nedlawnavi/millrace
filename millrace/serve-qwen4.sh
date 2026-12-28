@@ -53,6 +53,7 @@ fi
 
 printf 'Millrace Qwen4 loading mode %s, expert cache %s MiB\n' "$load_mode" "$cache_mib" >&2
 exec systemd-run --user --unit=millrace-qwen4.service --wait --pipe --collect \
+    --setenv="MILLRACE_SKIP_ZERO=${MILLRACE_SKIP_ZERO:-0}" \
     --setenv="MILLRACE_PROFILE=${MILLRACE_PROFILE:-0}" \
     --setenv="MILLRACE_ADAPTIVE_CACHE=$adaptive_cache" \
     --setenv="MILLRACE_PREFETCH_EXPERTS=${MILLRACE_PREFETCH_EXPERTS:-0}" \
