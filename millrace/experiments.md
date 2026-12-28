@@ -53,3 +53,9 @@ The first 128-token LRU run matched the baseline token IDs and accepted the same
 `MILLRACE_ADAPTIVE_DRAFT=1` starts each request at depth two, drops to one after a DFlash2 round with no accepted tokens, and returns to two after a successful prediction. Each sequence has its own state. This applies only to non-probabilistic DFlash2 with maximum depth two and minimum depth at most one. The n-gram drafter keeps its own policy.
 
 **Output changed in the first LRU test.** The first mismatch in greedy generation occurred at output token 17. The server accepted 70 of 99 drafts, compared with 73 of 105 at fixed depth. Changing verification batches can change the numerical path. This experiment stays off and is excluded from like-for-like speed comparisons.
+
+## Separate prompt and verification thread counts
+
+Set `MILLRACE_SPLIT_THREADS=1 MILLRACE_PREFILL_THREADS=3` to try three batch threads while retaining four for Qwen4 verification. The launcher pins batch workers to the first N logical CPUs (1 through 8, default 4). With split mode off, the batch setting applies to all multi-token graphs. Split mode sends Qwen4 target microbatches of up to eight tokens to the generation pool, including short prompt tails. This heuristic covers the maximum seven-token n-gram draft plus its anchor.
+
+The 128-token LRU check with three batch threads preserved all token IDs. The launcher rejects out-of-range counts and arithmetic expressions.

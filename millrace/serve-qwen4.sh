@@ -35,6 +35,11 @@ slot_args=(--no-slots)
 if [[ -n ${MILLRACE_SLOT_DIR:-} ]]; then
     slot_args=(--slots --slot-save-path "$(realpath -e "$MILLRACE_SLOT_DIR")")
 fi
+prefill_threads=${MILLRACE_PREFILL_THREADS:-4}
+case "$prefill_threads" in
+    1|2|3|4|5|6|7|8) ;;
+    *) echo 'MILLRACE_PREFILL_THREADS must be between 1 and 8.' >&2; exit 2 ;;
+esac
 openmp_env=()
 if [[ -n ${GOMP_SPINCOUNT:-} ]]; then
     openmp_env=(--setenv="GOMP_SPINCOUNT=$GOMP_SPINCOUNT")
@@ -58,6 +63,7 @@ exec systemd-run --user --unit=millrace-qwen4.service --wait --pipe --collect \
     --setenv="MILLRACE_PAIR_Q4=${MILLRACE_PAIR_Q4:-0}" \
     --setenv="MILLRACE_DIRECT_ROUTES=${MILLRACE_DIRECT_ROUTES:-0}" \
     --setenv="MILLRACE_ADAPTIVE_DRAFT=${MILLRACE_ADAPTIVE_DRAFT:-0}" \
+    --setenv="MILLRACE_SPLIT_THREADS=${MILLRACE_SPLIT_THREADS:-0}" \
     --setenv="MILLRACE_PROFILE=${MILLRACE_PROFILE:-0}" \
     --setenv="MILLRACE_ADAPTIVE_CACHE=$adaptive_cache" \
     --setenv="MILLRACE_PREFETCH_EXPERTS=${MILLRACE_PREFETCH_EXPERTS:-0}" \
@@ -67,7 +73,7 @@ exec systemd-run --user --unit=millrace-qwen4.service --wait --pipe --collect \
     "$server" -m "$target" -md "$draft" --alias qwen4-35b-a3b \
     --host 127.0.0.1 --port "$port" --no-ui "${slot_args[@]}" \
     --cors-origins "http://127.0.0.1:$port,http://localhost:$port" --no-cors-credentials \
-    -np 1 -c 65536 -b 1024 -ub 192 -t 4 -tb 4 -Cr 0-3 -Crb 0-3 \
+    -np 1 -c 65536 -b 1024 -ub 192 -t 4 -tb "$prefill_threads" -Cr 0-3 -Crb "0-$((prefill_threads - 1))" \
     --cpu-strict 1 --cpu-strict-batch 1 --poll 100 --poll-batch 100 \
     -ngl all --cpu-moe -ngld all -fit off -ot per_layer_token_embd=CPU \
     --load-mode "$load_mode" --lazy-mode on --no-repack --no-host --no-op-offload \
