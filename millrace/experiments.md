@@ -62,7 +62,7 @@ The 128-token LRU check with three batch threads preserved all token IDs. The la
 
 ## December 28 screening results
 
-The [per-request measurements](benchmarks/qwen4-2026-12-28.csv) are in run order. Each server used one 65,536-token slot, the same Q4_K_M GGUF pair, Q4_0 K/V, greedy decoding, a fixed 0.985 CPU miss share and the normal desktop clock policies on the i3-10105F and RX 6500 XT. The baseline was the existing Millrace build at `15790535b`. The candidate was built with all six changes in the worktree before they were committed separately through `7c38a92fb`. Local server slot reporting was unchanged between arms. The baseline here measures the incremental effect over the previous Millrace version.
+The [per-request measurements](benchmarks/qwen4-2026-12-28.csv) are in run order. Each server used one 65,536-token slot, the same Q4_K_M GGUF pair, Q4_0 K/V, greedy decoding and a fixed 0.985 CPU miss share. The host was headless. The i3-10105F used the `powersave` governor and the RX 6500 XT used `auto`. The baseline was the existing Millrace build at `15790535b`. The candidate was built with all six changes in the worktree before they were committed separately through `7c38a92fb`. Local server slot reporting was unchanged between arms. The baseline here measures the incremental effect over the previous Millrace version.
 
 Use the [build and probe instructions](README.md) with these environment variables on the launcher. Add only the switches under test. Each run starts a new server. File cache contents persist between runs.
 
@@ -93,3 +93,15 @@ Names combine the switches above. The suffix distinguishes trials. Rates and pro
 ### Quota-limited prompt processing
 
 For the 384-token probe, p1 and p2 used a 200% service CPU quota after startup. The three-thread runs processed 39.12 and 48.72 prompt tokens/s. The four-thread runs processed 15.74 and 22.23. The first four-thread trial had 2,648 MiB of reads. On the second trials three workers still finished prefill in 7.88 s versus 17.27 s with four. Each produced the same 12 tokens. The brief output budget stopped before the end of the recovery phrase. These rows measure throughput only.
+
+## Two coding prompts, 192 output tokens each
+
+Each fresh server received the same 45-token LRU and 60-token calendar requests, in that order. After one warmup server, the order was baseline, AVX2, AVX2 plus Vulkan batching, then the reverse order. The c1 and c2 trials matched all output tokens. LRU accepted 113/154 drafts and calendar accepted 115/148.
+
+| Setting | LRU tok/s, mean | Calendar tok/s, mean | Both requests, seconds by trial | Both requests, MiB read by trial |
+| --- | ---: | ---: | ---: | ---: |
+| Previous build | 16.25 | 15.89 | 28.67 / 24.60 | 592 / 107 |
+| AVX2 | 17.25 | 16.77 | 26.37 / 23.99 | 402 / 83 |
+| AVX2 and Vulkan batching | 15.24 | 15.83 | 25.83 / 28.90 | 215 / 183 |
+
+AVX2 alone reduced mean combined request time from 26.64 to 25.18 seconds (5.5%). Both orders favored AVX2, with a smaller advantage on the second pass. Disk reads also favored AVX2 in each comparison. Two trials per arm leave the size of the kernel's contribution uncertain.
