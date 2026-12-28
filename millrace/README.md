@@ -36,6 +36,17 @@ rg 'millrace_profile:' .millrace/profile.log
 
 The probe sends the exact token IDs from the earlier LRU coding test and records the generated token IDs, draft counts and timings. The default asks for 256 output tokens. Compare with the stock binary passed to the same launcher. For throughput comparisons use profiling disabled, keep the same load mode and clock policy, and repeat both run orders. Use `--output-tokens` to shorten a smoke test.
 
+For the paired coding workload, send the LRU probe and then the calendar probe to the same fresh server. Prompt caching is disabled for both requests. The calendar task uses the [saved token IDs](benchmarks/qwen4-2026-12-27-prompts.json). The short prefill timing probe uses the first 368 and last 16 tokens of the 4K fixture and requests 12 output tokens by default. Run it on a separate server.
+
+```sh
+python3 millrace/probe-qwen4.py --output-tokens 192 > .millrace/lru.json
+python3 millrace/probe-qwen4.py --task calendar --output-tokens 192 > .millrace/calendar.json
+```
+
+```sh
+python3 millrace/probe-qwen4.py --task prefill-384 > .millrace/prefill.json
+```
+
 ## Expert I/O experiments
 
 `MILLRACE_PREFETCH_EXPERTS=1` asks the kernel to read the selected host experts as soon as their routes are known. `MILLRACE_STAGE_EXPERTS=1` gives each device with an expert cache up to 16 MiB of pinned host memory to queue uploads without a synchronous pageable copy for each expert. Both settings are opt-in.

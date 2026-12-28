@@ -1,7 +1,8 @@
-"""Replay the 45-token LRU coding request used in the homelab comparisons."""
+"""Replay a fixed Qwen4 request against the local Millrace launcher."""
 
 import argparse
 import json
+from pathlib import Path
 from time import monotonic
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -13,6 +14,17 @@ PROMPT_TOKENS = [
     248045, 74455, 198, 248068, 271, 248069, 271,
 ]
 OPENER = build_opener(ProxyHandler({}))
+
+
+def prompt_tokens(task):
+    if task == "lru":
+        return PROMPT_TOKENS
+    path = Path(__file__).parent / "benchmarks" / "qwen4-2026-12-27-prompts.json"
+    fixtures = json.loads(path.read_text())
+    if task == "prefill-384":
+        tokens = fixtures["prefill_4k"]["prompt"]
+        return tokens[:368] + tokens[-16:]
+    return fixtures[task]["prompt"]
 
 
 def request(route, payload=None):
@@ -28,8 +40,12 @@ def request(route, payload=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-tokens", type=int, default=256, choices=range(1, 257), metavar="1..256")
+    parser.add_argument("--task", choices=("lru", "calendar", "prefill-384"), default="lru")
+    parser.add_argument("--output-tokens", type=int, choices=range(1, 257), metavar="1..256")
     args = parser.parse_args()
+    tokens = prompt_tokens(args.task)
+    if args.output_tokens is None:
+        args.output_tokens = 12 if args.task == "prefill-384" else 256
 
     if request("health")["status"] != "ok":
         raise RuntimeError("Wait for the local server to finish loading.")
@@ -39,7 +55,7 @@ def main():
 
     started = monotonic()
     result = request("completion", {
-        "prompt": PROMPT_TOKENS,
+        "prompt": tokens,
         "n_predict": args.output_tokens,
         "temperature": 0,
         "cache_prompt": False,
@@ -47,13 +63,13 @@ def main():
     })
     elapsed = monotonic() - started
     timings = result["timings"]
-    if (result["truncated"] or timings["prompt_n"] != len(PROMPT_TOKENS)
+    if (result["truncated"] or timings["prompt_n"] != len(tokens)
             or timings["predicted_n"] != args.output_tokens or len(result["tokens"]) != args.output_tokens):
         raise RuntimeError(f"Unexpected completion counts or truncation: {timings}")
 
     print(json.dumps({
         "context": context,
-        "prompt_tokens": PROMPT_TOKENS,
+        "prompt_tokens": tokens,
         "output_tokens": result["tokens"],
         "text": result["content"],
         "timings": timings,
