@@ -1628,6 +1628,7 @@ public:
 // DFlash2: walks the lattice of the selector over the top-k candidates of the block
 struct common_speculative_impl_draft_dflash2 final : public common_speculative_impl_draft_dflash {
     int32_t selector_top_k = 0;
+    std::vector<uint8_t> draft_depth;
 
     // probabilistic drafting: one generator per sequence and the seed it was last seeded with (-1: reseed)
     std::vector<std::mt19937> dflash2_rng;
@@ -1639,6 +1640,13 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
         selector_top_k = llama_model_dflash_selector_top_k(llama_get_model(this->params.ctx_dft));
         dflash2_rng.resize(n_seq);
         dflash2_seed.assign(n_seq, -1);
+
+        const char * adaptive = std::getenv("MILLRACE_ADAPTIVE_DRAFT");
+        if (adaptive && std::strcmp(adaptive, "1") == 0 && this->params.n_max == 2 &&
+                this->params.n_min <= 1 && !this->params.probabilistic && block_size >= 3) {
+            draft_depth.assign(n_seq, 2);
+            LOG_INF("%s: adaptive DFlash2 depth 1-2 enabled\n", __func__);
+        }
 
         // DFlash2 reads its selector lattice from h_nextn and never consumes raw logits
         init({
@@ -1653,9 +1661,19 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
         if (seq_id >= 0 && seq_id < (llama_seq_id) n_seq) {
             // reseed per request rather than per round, or two identical requests differ
             dflash2_seed[seq_id] = -1;
+            if (!draft_depth.empty()) {
+                draft_depth[seq_id] = 2;
+            }
         }
 
         common_speculative_impl_draft_dflash::begin(seq_id, prompt);
+    }
+
+    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
+        if (!is_other && !draft_depth.empty()) {
+            // Probe the second position again after the first prediction succeeds.
+            draft_depth[seq_id] = n_accepted == 0 ? 1 : 2;
+        }
     }
 
     void draft(common_speculative_draft_params_vec & dparams) override {
@@ -1678,7 +1696,7 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
 
             const int32_t n = (int32_t) dp.pos0;
 
-            const int32_t n_draft = params.n_max;
+            const int32_t n_draft = draft_depth.empty() ? params.n_max : draft_depth[seq_id];
             const int32_t n_block_tokens = n_draft + 1;
             i_block_beg[seq_id] = batch.size();
             n_block    [seq_id] = n_block_tokens;

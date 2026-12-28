@@ -47,3 +47,9 @@ Entries are the median of eight paired changes in operation time. Negative means
 With `MILLRACE_DIRECT_ROUTES=1` the cache callback also fills a small host tensor from the selected IDs it has just read for placement. The CPU projection reads this view in place of a second transfer of the IDs and a host row lookup. It uses 256 bytes per eligible layer with eight routes and up to eight tokens. The device still has to finish selecting experts before the cache can plan each layer.
 
 The first 128-token LRU run matched the baseline token IDs and accepted the same 73 of 105 drafts. Time savings depend on the scheduler and where it already waits for other tensors.
+
+## Adaptive draft length
+
+`MILLRACE_ADAPTIVE_DRAFT=1` starts each request at depth two, drops to one after a DFlash2 round with no accepted tokens, and returns to two after a successful prediction. Each sequence has its own state. This applies only to non-probabilistic DFlash2 with maximum depth two and minimum depth at most one. The n-gram drafter keeps its own policy.
+
+**Output changed in the first LRU test.** The first mismatch in greedy generation occurred at output token 17. The server accepted 70 of 99 drafts, compared with 73 of 105 at fixed depth. Changing verification batches can change the numerical path. This experiment stays off and is excluded from like-for-like speed comparisons.
