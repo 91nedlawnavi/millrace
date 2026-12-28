@@ -59,3 +59,37 @@ The first 128-token LRU run matched the baseline token IDs and accepted the same
 Set `MILLRACE_SPLIT_THREADS=1 MILLRACE_PREFILL_THREADS=3` to try three batch threads while retaining four for Qwen4 verification. The launcher pins batch workers to the first N logical CPUs (1 through 8, default 4). With split mode off, the batch setting applies to all multi-token graphs. Split mode sends Qwen4 target microbatches of up to eight tokens to the generation pool, including short prompt tails. This heuristic covers the maximum seven-token n-gram draft plus its anchor.
 
 The 128-token LRU check with three batch threads preserved all token IDs. The launcher rejects out-of-range counts and arithmetic expressions.
+
+## December 28 screening results
+
+The [per-request measurements](benchmarks/qwen4-2026-12-28.csv) are in run order. Each server used one 65,536-token slot, the same Q4_K_M GGUF pair, Q4_0 K/V, greedy decoding, a fixed 0.985 CPU miss share and the normal desktop clock policies on the i3-10105F and RX 6500 XT. The baseline was the existing Millrace build at `15790535b`. The candidate was built with all six changes in the worktree before they were committed separately through `7c38a92fb`. Local server slot reporting was unchanged between arms. The baseline here measures the incremental effect over the previous Millrace version.
+
+Use the [build and probe instructions](README.md) with these environment variables on the launcher. Add only the switches under test. Each run starts a new server. File cache contents persist between runs.
+
+```sh
+MILLRACE_LOAD_MODE=mmap MILLRACE_CACHE_MIB=768 MILLRACE_PREFETCH_EXPERTS=1 \
+  MILLRACE_STAGE_EXPERTS=1 GOMP_SPINCOUNT=10000 \
+  millrace/serve-qwen4.sh build-millrace/bin/llama-server
+```
+
+| 45 input tokens, 128 output tokens | Generation tok/s | Request reads MiB |
+| --- | ---: | ---: |
+| Previous build, base-warm1 and base-warm2 | 16.27 / 16.92 | 0.03 / 0 |
+| Candidate, all six off (control) | 13.81 / 16.43 | 75.13 / 1.60 |
+| Skip GPU zero slots (skip) | 14.25 / 14.54 | 2.69 / 0 |
+| Vulkan batching (batch) | 16.70 / 16.98 | 0 / 3.01 |
+| Direct CPU IDs (route) | 16.78 / 13.56 | 0 / 10.50 |
+| AVX2 pairs (pair) | 17.01 / 16.85 | 0 / 0 |
+| All four compute switches | 14.79 / 10.35 | 0 / 1017.57 |
+| Adaptive draft depth (draft) | 12.81 / 11.82 | 294.42 / 436.93 |
+| Separate pools, three prompt workers (split-t3) | 12.92 | 179.93 |
+
+The initial baseline read 3,586 MiB during the request and yielded 6.13 tok/s. Comparing it with the later warm runs would inflate any gain. All fixed-depth runs returned identical tokens and accepted 73/105 drafts. Both adaptive runs returned the same alternative token sequence. The fastest individual switches were close to the spread between warm baseline runs.
+
+### Reading the CSV
+
+Names combine the switches above. The suffix distinguishes trials. Rates and prompt times come from the server. Wall time is measured at the client. Read counts come from the server process during each request. Ready time and reads cover startup separately. CPU seconds, peak temperature, GPU memory use, server RSS, VRAM evictions, swap and package throttle count changes cover the whole server run. For multi-request runs these values repeat. Output fingerprints are the first 12 hex digits of SHA-256 over Python's default JSON encoding of the token list, or the text for a streamed continuation. Equality checks used the complete outputs.
+
+### Quota-limited prompt processing
+
+For the 384-token probe, p1 and p2 used a 200% service CPU quota after startup. The three-thread runs processed 39.12 and 48.72 prompt tokens/s. The four-thread runs processed 15.74 and 22.23. The first four-thread trial had 2,648 MiB of reads. On the second trials three workers still finished prefill in 7.88 s versus 17.27 s with four. Each produced the same 12 tokens. The brief output budget stopped before the end of the recovery phrase. These rows measure throughput only.
