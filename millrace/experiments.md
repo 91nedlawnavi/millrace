@@ -21,3 +21,9 @@ Set `MILLRACE_SKIP_ZERO=1` on the [launcher](serve-qwen4.sh) to send a skip mark
 The backend tests exercise negative IDs, a strided view of the IDs, 513 output rows, eight experts per token, broadcast and per-expert activations, and batch lengths 1, 2, 3 and 8. Run `test-backend-ops test -b Vulkan0 -o MUL_MAT_ID -p 'm=513,'`.
 
 All 16 focused cases passed on the RX 6500 XT with the combined experimental build and batching disabled. The CPU reference was used for each comparison.
+
+## Batch Vulkan expert projections
+
+Set `MILLRACE_BATCH_EXPERTS=1` to map two to eight verification tokens onto the dispatch Y dimension. Each token has eight routes. The shader recovers the token and route independently, including when the ID tensor is a strided view. Only unfused Q4_K and Q6_K matrix-vector dispatches with eight routes use this path. Scale and bias fusions retain the original dispatch loop.
+
+All 16 focused cases above passed with batching enabled on the same Radeon. Launch counts in the table are estimates for eligible projections. Other parts of the graph still dispatch separately.

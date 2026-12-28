@@ -9247,8 +9247,13 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
         }
     }
 
-    // Loop over the batch dimension
-    for (uint32_t expert_i1 = 0; expert_i1 < nei1; ++expert_i1) {
+    static const char * batch_env = getenv("MILLRACE_BATCH_EXPERTS");
+    static const bool batch_experts = batch_env && strcmp(batch_env, "1") == 0;
+    // Pack eight routes per token into Y. Fused scale operations use Y as an index.
+    const bool combine = batch_experts && nei0 == 8 && nei1 > 1 && nei1 <= 8 && fusion_flags == 0 &&
+            (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K);
+    const uint32_t step = combine ? (uint32_t) nei1 : 1;
+    for (uint32_t expert_i1 = 0; expert_i1 < nei1; expert_i1 += step) {
         const vk_mat_vec_id_push_constants pc = {
             (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
             stride_batch_x, stride_batch_y, (uint32_t)(ne20 * ne21),
@@ -9264,7 +9269,7 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
                 d_F1,
                 d_ids,
             },
-            pc, { groups_x, (uint32_t)nei0, groups_z });
+            pc, { groups_x, (uint32_t) nei0 * step, groups_z });
     }
 
     if (x_non_contig) {
