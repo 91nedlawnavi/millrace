@@ -41,3 +41,9 @@ On the i3-10105F, 72 synthetic tensor outputs matched the baseline byte for byte
 | Q6_K, 512, 2048 | -0.12% | +0.56% | +0.63% |
 
 Entries are the median of eight paired changes in operation time. Negative means faster. The single-token and Q6_K rows measure variation in the fallback path. Actual gains depend on how often exactly two activations share a host expert and how much of that work overlaps the GPU.
+
+## Reuse selected expert IDs
+
+With `MILLRACE_DIRECT_ROUTES=1` the cache callback also fills a small host tensor from the selected IDs it has just read for placement. The CPU projection reads this view in place of a second transfer of the IDs and a host row lookup. It uses 256 bytes per eligible layer with eight routes and up to eight tokens. The device still has to finish selecting experts before the cache can plan each layer.
+
+The first 128-token LRU run matched the baseline token IDs and accepted the same 73 of 105 drafts. Time savings depend on the scheduler and where it already waits for other tensors.

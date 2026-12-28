@@ -364,6 +364,7 @@ struct llama_moe_cache::impl {
         ggml_tensor * slot_map = nullptr;   // I32 [1, n_expert] in host memory
         ggml_tensor * slot_map_cpu = nullptr; // looked up in place of slot_map by the graphs with a CPU part, if cpu_share > 0
         ggml_tensor * cpu_map  = nullptr;   // I32 [1, n_expert] in host memory, if cpu_share > 0
+        ggml_tensor * cpu_routes = nullptr; // masked route ids for small CPU batches
         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
         int32_t learning_lookups = 0;
@@ -428,6 +429,7 @@ struct llama_moe_cache::impl {
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
         skip_zero = millrace_enabled("MILLRACE_SKIP_ZERO");
         prefetch_experts = millrace_enabled("MILLRACE_PREFETCH_EXPERTS");
+        const bool direct_routes = millrace_enabled("MILLRACE_DIRECT_ROUTES") && n_expert_used == 8;
         const bool stage_experts = millrace_enabled("MILLRACE_STAGE_EXPERTS");
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
@@ -582,7 +584,7 @@ struct llama_moe_cache::impl {
                 n_scales += std::count_if(rows.begin(), rows.end(), [](int64_t r) { return r > 0; });
             }
             n_tensors[g.id] += (g.ref.size() + n_scales)*(1 + g.layers.size()) + g.n_scalar;
-            n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1); // slot maps and CPU map
+            n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 + int(direct_routes) : 1); // slot maps and CPU map
         }
         if (n_tensors_host == 0) {
             throw std::runtime_error("MoE cache is too small to hold the experts of one token");
@@ -679,6 +681,11 @@ struct llama_moe_cache::impl {
                     l.cpu_map = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
                     ggml_format_name(l.cpu_map, "moe_cache.cpu_map-%d", il);
                     buf_host_size += GGML_PAD(ggml_nbytes(l.cpu_map), alignment_host);
+                    if (direct_routes) {
+                        l.cpu_routes = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, n_expert_used, 8);
+                        ggml_format_name(l.cpu_routes, "moe_cache.cpu_routes-%d", il);
+                        buf_host_size += GGML_PAD(ggml_nbytes(l.cpu_routes), alignment_host);
+                    }
                 }
             }
             devices[g.id].buf_size += alloc_size(g, g.n_slots);
@@ -987,6 +994,12 @@ struct llama_moe_cache::impl {
                 cpu_map[f.expert] = f.expert;
                 l.cpu_experts.push_back(f.expert);
             }
+            if (l.cpu_routes && ids.size() <= (size_t) ggml_nelements(l.cpu_routes)) {
+                auto * routes = static_cast<int32_t *>(l.cpu_routes->data);
+                for (size_t i = 0; i < ids.size(); ++i) {
+                    routes[i] = cpu_map[ids[i]];
+                }
+            }
         }
 
         // The route readback sync above has finished the previous layer's transfers before we reuse its stage.
@@ -1132,7 +1145,13 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
     // the misses computed from the host experts, read after the lookup has picked them
     ggml_tensor * cpu_ids = nullptr;
     if (cpu_map != nullptr) {
-        cpu_ids = ggml_get_rows(ctx0, cpu_map, ids); // [1, n_expert_used*n_tokens]
+        // Reuse the lookup's readback instead of transferring the selected ids twice.
+        ggml_tensor * routes = pimpl->layers[il].cpu_routes;
+        if (routes && ggml_nelements(ids) <= ggml_nelements(routes)) {
+            cpu_ids = ggml_view_1d(ctx0, routes, ggml_nelements(ids), 0);
+        } else {
+            cpu_ids = ggml_get_rows(ctx0, cpu_map, ids);
+        }
         cpu_ids = ggml_reshape_2d(ctx0, cpu_ids, selected_experts->ne[0], selected_experts->ne[1]);
     }
 

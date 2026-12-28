@@ -56,6 +56,7 @@ exec systemd-run --user --unit=millrace-qwen4.service --wait --pipe --collect \
     --setenv="MILLRACE_SKIP_ZERO=${MILLRACE_SKIP_ZERO:-0}" \
     --setenv="MILLRACE_BATCH_EXPERTS=${MILLRACE_BATCH_EXPERTS:-0}" \
     --setenv="MILLRACE_PAIR_Q4=${MILLRACE_PAIR_Q4:-0}" \
+    --setenv="MILLRACE_DIRECT_ROUTES=${MILLRACE_DIRECT_ROUTES:-0}" \
     --setenv="MILLRACE_PROFILE=${MILLRACE_PROFILE:-0}" \
     --setenv="MILLRACE_ADAPTIVE_CACHE=$adaptive_cache" \
     --setenv="MILLRACE_PREFETCH_EXPERTS=${MILLRACE_PREFETCH_EXPERTS:-0}" \
