@@ -2,6 +2,19 @@
 
 This experimental backend targets Qwen4-35B-A3B Q4_K_M with DFlash2 and one 65,536-token slot on the i3-10105F and RX 6500 XT. The fused operation handles one to seven tokens per step. Longer batches use the standard graph and keep the same context window.
 
+## Final CPU comparison
+
+The [eight final runs](final-64k.csv) include the paired Q6_K kernel and the server context fix at `ef7e0ffe4`. On this short, near-full-context workload, V2 reduced median request time by 0.18 seconds. The full Vulkan serving configuration has not been benchmarked with V2.
+
+| Two pinned CPU cores | Median decode tok/s | Median first token | Median request |
+| --- | ---: | ---: | ---: |
+| Reference | 4.544 | 4.070 s | 10.885 s |
+| V2 | 4.634 | 4.026 s | 10.706 s |
+
+Each run restored 65,181 tokens, processed 37 new tokens, and emitted the same 32-token text with 20 of 28 proposals accepted. The [CPU replay settings](#december-29-near-64k-replay) were unchanged. Both modes used the short DFlash2 block. After one warmup, four pairs ran in both orders. The median paired decode rate change was +1.47%. Disk reads differed in the first two pairs. In the two pairs with zero request reads, V2 gained 3.27% and 1.17%. Peak sampled CPU temperature was 80 C and the test processes used zero swap.
+
+See the [exact-window tests](#exact-context-limit) for 65,536-token behavior and the [Vulkan split check](#vulkan-split-check) for GPU integration.
+
 ## CPU route planner
 
 The [Rust planner](../../ggml/src/ggml-cpu/millrace/routes.rs) groups CPU routes for one layer. Each job contains an expert ID and one or two positions in the verification batch. Device positions carry -1 and create no host work. A third use of the same expert starts a new job. The planner uses fixed arrays and has no dependency on the length of the prefix.

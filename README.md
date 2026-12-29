@@ -4,7 +4,7 @@ Millrace is an MIT-licensed fork of [llama.cpp](https://github.com/ggml-org/llam
 
 Millrace adds opt-in CPU and Vulkan scheduler profiling, route-based expert prefetch, and batched uploads through pinned host memory. Its Qwen4 launcher selects a load mode and expert-cache size from available RAM and runs the server on loopback.
 
-[Build and run Millrace](millrace/README.md) · [Benchmark results and method](millrace/benchmarks.md) · [License](LICENSE)
+[Build and run Millrace](millrace/README.md) · [V2 backend and 64K tests](millrace/v2/README.md) · [Benchmark results and method](millrace/benchmarks.md) · [License](LICENSE)
 
 ## Results on the reference host
 
