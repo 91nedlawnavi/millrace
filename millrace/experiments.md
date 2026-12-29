@@ -116,3 +116,14 @@ Both servers restored the same synthetic 65,181-token slot, processed a 37-token
 | AVX2 and Vulkan batching | 0.51 | 2.40 | 12.54 | 403 | 4.13 | 2.10 | 215 |
 
 First token and wall times exclude restoration. Read counts include restoration. The candidate ran second and read far less data, so treat this as a compatibility check. A separate short OpenAI-compatible chat request with all four compute switches enabled returned the expected inventory function and argument and correctly used the tool result on the next turn. Fresh 65K prefill remains untested on this build.
+
+## Prompt processing without the quota
+
+The 384-token probe ran again with no CPU quota, a three-worker warmup, then four, three, three and four batch workers. Each server used four verification workers. All five runs reproduced the 12 output tokens and 6/8 accepted drafts from the quota-limited trials.
+
+| Batch workers | Prompt tok/s, u1 and u2 | Prompt time s | Request reads MiB |
+| --- | ---: | ---: | ---: |
+| 4 | 38.02 / 75.53 | 10.10 / 5.08 | 60.30 / 0 |
+| 3 | 62.61 / 64.32 | 6.13 / 5.97 | 49.10 / 0.10 |
+
+The ranking reversed between passes. With nearly zero reads, four workers completed the prompt 0.89 seconds faster. Keep four workers on the uncapped server. The earlier three-worker advantage applies to the tested quota and workload.
