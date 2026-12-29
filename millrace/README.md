@@ -2,6 +2,8 @@
 
 Millrace is a local llama.cpp fork for Qwen4-35B-A3B Q4_K_M on the i3-10105F and 4 GB RX 6500 XT. It starts at `197fb0673dd5a1d5fd853b8ffc90d6dd5ef9932c`, the revision used for the homelab's Vulkan expert-cache and DFlash2 benchmarks. The [reference benchmarks](benchmarks.md) cover cold and warm coding, CPU use, and a near-64K tool workflow.
 
+The [six Qwen4 experiments](experiments.md) include a paired AVX2 kernel, Vulkan dispatch changes and their [per-request timings](benchmarks/qwen4-2026-12-28.csv). All six are opt-in. The combined AVX2 and Vulkan path reached 20.26 tok/s on the warm 256-token LRU replay. Gains varied across workloads.
+
 ## Build
 
 Run these commands from the repository root on Debian with CMake, Ninja, a C++ compiler, Vulkan headers and `glslc` available.

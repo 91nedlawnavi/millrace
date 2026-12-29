@@ -127,3 +127,34 @@ The 384-token probe ran again with no CPU quota, a three-worker warmup, then fou
 | 3 | 62.61 / 64.32 | 6.13 / 5.97 | 49.10 / 0.10 |
 
 The ranking reversed between passes. With nearly zero reads, four workers completed the prompt 0.89 seconds faster. Keep four workers on the uncapped server. The earlier three-worker advantage applies to the tested quota and workload.
+
+## 256-token LRU replay
+
+Each fresh server handled only the 45-token LRU request. The order after warmup was previous build, AVX2, AVX2 plus Vulkan batching, then the reverse order. All seven servers returned the same 256 tokens and accepted 155/197 drafts. The first 192 output tokens also matched the shorter LRU trials.
+
+| Setting | Generation tok/s, long1 and long2 | Request wall s | Request reads MiB |
+| --- | ---: | ---: | ---: |
+| Previous build | 14.74 / 19.87 | 18.86 / 14.11 | 111.36 / 0 |
+| AVX2 | 19.73 / 19.92 | 14.32 / 14.06 | 2.49 / 0 |
+| AVX2 and Vulkan batching | 20.25 / 20.27 | 13.85 / 13.84 | 0 / 0 |
+
+The two combined runs averaged 20.26 tok/s. Against the one baseline run with zero request reads, that was 1.95% faster and saved 0.26 seconds per request. The first baseline had substantially more disk activity. The combined changes also lost time on the 192-token LRU test. Keep all six switches off by default.
+
+An earlier single 25.16 tok/s LRU run used resident loading, an 896 MiB expert cache and accepted 162/185 drafts. The current memory-mapped profile used 768 MiB and accepted fewer drafts. These results do not isolate a change in engine speed between those profiles.
+
+### Reproduce the combined run
+
+Start a fresh test server for each pass. Use the same command without the first two switches for the previous build, with the corresponding path to its binary. Run the default 256-token probe once after each server becomes ready.
+
+```sh
+MILLRACE_PAIR_Q4=1 MILLRACE_BATCH_EXPERTS=1 \
+  MILLRACE_LOAD_MODE=mmap MILLRACE_CACHE_MIB=768 MILLRACE_PREFETCH_EXPERTS=1 \
+  MILLRACE_STAGE_EXPERTS=1 GOMP_SPINCOUNT=10000 \
+  millrace/serve-qwen4.sh build-millrace/bin/llama-server
+```
+
+```sh
+python3 millrace/probe-qwen4.py
+```
+
+Across 44 fresh server launches the peak sampled package temperature was 78 C, GPU memory use reached 3,762 MiB and server RSS reached 17,032 MiB. The model service used zero swap. The driver reported no VRAM evictions and the package throttle counter did not increase. The CSV includes 50 timed requests from 43 servers. The short tool-only run is described in the compatibility checks above.
