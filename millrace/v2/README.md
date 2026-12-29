@@ -63,3 +63,15 @@ On a CPU layer V2 uses the original selected IDs. With the Vulkan expert cache i
 `MILLRACE_FULL_BLOCK=1` runs the eight trained noise-block rows, then walks only the prefix needed for at most two proposals. This costs extra draft work. Compare accepted drafts and total time on the same requests before enabling it. It is independent of V2 and defaults to off.
 
 The experiment requires a Qwen4Exp target, single-sequence greedy DFlash2 drafting, a block size of eight, and draft batch and microbatch capacity for all eight rows. The anchor counts toward the row budget. With a 65,536-token draft context, position 65,528 is the last full-block start. From 65,529 the draft falls back to the short prefix if it fits. With two proposals the last three-row start is 65,533. When even the prefix would cross the boundary, the target continues without that draft.
+
+## Near-window check
+
+Run the launcher with `MILLRACE_SLOT_DIR` set to an existing private test directory. Start with an empty server on port 18925. The [probe](probe-64k.py) accepts either a fresh synthetic inventory or a trusted version 4 inventory snapshot in that directory. Use a new server for each invocation. The snapshot mode restores slot 0 twice. It requires the synthetic North and South Observatory phrases used in the Millrace inventory fixture. Keep snapshots local because they contain prompt tokens and model state.
+
+```sh
+python3 millrace/v2/probe-64k.py --fresh
+# On a separate launch with an existing fixture
+python3 millrace/v2/probe-64k.py --snapshot "$MILLRACE_SLOT_DIR/qwen4-near-64k.bin"
+```
+
+Fresh mode evaluates 65,181 inventory tokens plus the question and appends the next turn. Snapshot mode starts the recall and tool requests from the same saved prefix. Both check the South Observatory phrase, ask for the North Observatory phrase as a schema-constrained tool argument, and verify the response to a simulated tool result. The probe checks reply budgets, rejects truncation, and requires at least 65,000 cached tokens on both tool turns. It prints timings without prompt or reply text.
