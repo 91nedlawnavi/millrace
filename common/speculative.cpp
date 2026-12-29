@@ -1625,10 +1625,24 @@ public:
     }
 };
 
+// Reserve space for the anchor too. A short suffix can still use the ordinary draft.
+static constexpr int millrace_dflash_rows(int pos, uint32_t window, int requested) {
+    return pos < 0 || uint32_t(pos) >= window ? 0 :
+        window - uint32_t(pos) >= 8 ? 8 :
+        window - uint32_t(pos) >= uint32_t(requested) ? requested : 0;
+}
+
+static_assert(millrace_dflash_rows(65528, 65536, 3) == 8);
+static_assert(millrace_dflash_rows(65529, 65536, 3) == 3);
+static_assert(millrace_dflash_rows(65533, 65536, 3) == 3);
+static_assert(millrace_dflash_rows(65534, 65536, 3) == 0);
+static_assert(millrace_dflash_rows(65536, 65536, 3) == 0);
+
 // DFlash2: walks the lattice of the selector over the top-k candidates of the block
 struct common_speculative_impl_draft_dflash2 final : public common_speculative_impl_draft_dflash {
     int32_t selector_top_k = 0;
     std::vector<uint8_t> draft_depth;
+    bool full_block = false;
 
     // probabilistic drafting: one generator per sequence and the seed it was last seeded with (-1: reseed)
     std::vector<std::mt19937> dflash2_rng;
@@ -1640,6 +1654,18 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
         selector_top_k = llama_model_dflash_selector_top_k(llama_get_model(this->params.ctx_dft));
         dflash2_rng.resize(n_seq);
         dflash2_seed.assign(n_seq, -1);
+
+        const char * full = std::getenv("MILLRACE_FULL_BLOCK");
+        if (full && std::strcmp(full, "1") == 0 && n_seq == 1 && block_size == 8 &&
+                this->params.n_max == 2 && !this->params.probabilistic &&
+                llama_n_batch(this->params.ctx_dft) >= 8 && llama_n_ubatch(this->params.ctx_dft) >= 8) {
+            char arch[32] = {};
+            llama_model_meta_val_str(llama_get_model(this->params.ctx_tgt), "general.architecture", arch, sizeof(arch));
+            full_block = std::strcmp(arch, "qwen4exp") == 0;
+            if (full_block) {
+                LOG_INF("%s: Millrace DFlash2 uses eight rows with a two-token verification cap\n", __func__);
+            }
+        }
 
         const char * adaptive = std::getenv("MILLRACE_ADAPTIVE_DRAFT");
         if (adaptive && std::strcmp(adaptive, "1") == 0 && this->params.n_max == 2 &&
@@ -1698,9 +1724,14 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
 
             const int32_t n_draft = draft_depth.empty() ? params.n_max : draft_depth[seq_id];
             const int32_t n_block_tokens = n_draft + 1;
+            const int32_t rows = full_block ? millrace_dflash_rows(n, llama_n_ctx_seq(ctx_dft), n_block_tokens) : n_block_tokens;
+            if (rows == 0) {
+                continue;
+            }
+            // The selector consumes only the requested prefix of the full forward pass.
             i_block_beg[seq_id] = batch.size();
             n_block    [seq_id] = n_block_tokens;
-            for (int32_t i = 0; i < n_block_tokens; ++i) {
+            for (int32_t i = 0; i < rows; ++i) {
                 batch.add(i == 0 ? dp.id_last : mask_token_id, n + i, seq_id, false);
             }
         }

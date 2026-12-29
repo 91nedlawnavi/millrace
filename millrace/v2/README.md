@@ -57,3 +57,9 @@ MILLRACE_V2=1 MILLRACE_LOAD_MODE=mmap MILLRACE_CACHE_MIB=768 \
 For a resident comparison with sufficient free RAM and VRAM, use `MILLRACE_LOAD_MODE=none MILLRACE_CACHE_MIB=896` in both arms. Keep lazy loading of the per-layer embeddings enabled. The [I/O and routing flags](../experiments.md) remain independent of V2.
 
 On a CPU layer V2 uses the original selected IDs. With the Vulkan expert cache it processes only host misses while the cached branch retains its normal device kernels. The scheduler still reads the selected IDs back for each cache lookup. The original graph handles other architectures, unsupported layouts, adapters, scaled or transformed weights, explicit precision overrides and larger batches. Look for `Millrace V2 host experts` at debug verbosity (`-lv 5`). A split graph reports `split=1`.
+
+## DFlash2 block experiment
+
+`MILLRACE_FULL_BLOCK=1` runs the eight trained noise-block rows, then walks only the prefix needed for at most two proposals. This costs extra draft work. Compare accepted drafts and total time on the same requests before enabling it. It is independent of V2 and defaults to off.
+
+The experiment requires a Qwen4Exp target, single-sequence greedy DFlash2 drafting, a block size of eight, and draft batch and microbatch capacity for all eight rows. The anchor counts toward the row budget. With a 65,536-token draft context, position 65,528 is the last full-block start. From 65,529 the draft falls back to the short prefix if it fits. With two proposals the last three-row start is 65,533. When even the prefix would cross the boundary, the target continues without that draft.
