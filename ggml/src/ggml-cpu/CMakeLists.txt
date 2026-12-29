@@ -714,6 +714,27 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
             )
     endif()
 
+    if (GGML_MILLRACE_V2)
+        if (GGML_BACKEND_DL OR CMAKE_CROSSCOMPILING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            message(FATAL_ERROR "Millrace V2 requires a native Linux build with a linked CPU backend")
+        endif()
+        find_program(MILLRACE_RUSTC rustc)
+        if (NOT MILLRACE_RUSTC)
+            message(FATAL_ERROR "Install rustc or disable GGML_MILLRACE_V2")
+        endif()
+        set(routes "${CMAKE_CURRENT_SOURCE_DIR}/ggml-cpu/millrace/routes.rs")
+        set(archive "${CMAKE_CURRENT_BINARY_DIR}/libmillrace_routes.a")
+        add_custom_command(OUTPUT "${archive}"
+            COMMAND "${MILLRACE_RUSTC}" --edition 2021 --crate-type staticlib -C relocation-model=pic
+                    -C panic=abort -O "${routes}" -o "${archive}"
+            DEPENDS "${routes}" VERBATIM)
+        add_custom_target(millrace_routes DEPENDS "${archive}")
+        add_dependencies(${GGML_CPU_NAME} millrace_routes)
+        target_link_libraries(${GGML_CPU_NAME} PRIVATE "${archive}" ${CMAKE_DL_LIBS})
+        target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_MILLRACE_V2)
+        list(APPEND GGML_CPU_SOURCES ggml-cpu/millrace/expert.cpp)
+    endif()
+
     message(STATUS "Adding CPU backend variant ${GGML_CPU_NAME}: ${ARCH_FLAGS} ${ARCH_DEFINITIONS}")
     target_sources(${GGML_CPU_NAME} PRIVATE ${GGML_CPU_SOURCES})
     target_compile_options(${GGML_CPU_NAME} PRIVATE ${ARCH_FLAGS})

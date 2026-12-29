@@ -20,3 +20,27 @@ The tests include 4,000 randomized masks, all-device and all-shared cases, exper
 | Prose | 3,800 | 52,896 | 42,942 | 9,954 |
 
 Jobs still compute both activations in a pair. The potential saving comes from unpacking their shared weights once. These counts do not measure inference speed.
+
+## Fused host experts
+
+Build the optional backend on native x86-64 Linux with AVX2, FMA and Rust 2021 support. Follow the [normal build](../README.md) with `-DGGML_MILLRACE_V2=ON` and `-DLLAMA_BUILD_TESTS=ON` in a separate build directory. Rust compiles directly with rustc. The default build needs no Rust toolchain.
+
+```sh
+cmake --build build-v2 --target test-millrace-v2 llama-server -j 3
+build-v2/bin/test-millrace-v2
+GOMP_SPINCOUNT=10000 OMP_WAIT_POLICY=PASSIVE OMP_PROC_BIND=TRUE OMP_PLACES=cores \
+  taskset -c 0-3 build-v2/bin/test-millrace-v2 ~/models/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Q4_K_M.gguf
+```
+
+One graph operation computes the Q4_K gate and up projections in 256-row tiles, applies SwiGLU and quantizes the intermediate to Q8_K. After one barrier, workers split the down projection by row. Pairs reuse AVX2 weight unpacking. The operation reuses the CPU thread pool and its graph workspace. Shared scratch peaks at 32,704 bytes for seven tokens, with additional stack space per worker. At eight tokens an expert can trigger the baseline tiled kernel, whose floating-point accumulation order differs. Batches of eight or more retain the original graph.
+
+Two test suites compared full outputs against the ordinary gate, up, SwiGLU and down operations, once with synthetic weights and once with the first matching layers in the Qwen4 GGUF. All 336 comparisons in each suite matched byte for byte. The fixtures cover one, three, four and eight workers, one to seven tokens, six route patterns, and Q4_K and Q6_K down weights. Both suites also check that eight and nine tokens fall back.
+
+The [local timings](expert-timings.csv) use real weights with synthetic activations and changing routes. Each arm runs 32 operations on four physical cores. Each timed pair alternates which arm runs first and compares the final tensors. The table gives the median of eight paired percentage changes in wall time after warmup.
+
+| Down weights | One token | Two tokens | Three tokens |
+| --- | ---: | ---: | ---: |
+| Q4_K | -0.79% | -6.74% | -11.69% |
+| Q6_K | -0.45% | -1.82% | -8.07% |
+
+Negative values mean faster. This benchmark excludes the router, attention, GPU, draft model and server. It does not establish generation speed.

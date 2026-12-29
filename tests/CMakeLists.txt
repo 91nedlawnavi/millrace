@@ -373,6 +373,10 @@ endif()
 
 llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
 
+if (GGML_MILLRACE_V2)
+    llama_build_and_test(test-millrace-v2.cpp LABEL backend LINK ggml ggml-cpu)
+endif()
+
 llama_build_and_test(test-backend-tensor.cpp LINK ggml)
 llama_build_and_test(test-sleep.cpp LINK ggml)
 llama_build_and_test(test-backend-sched.cpp LINK ggml)

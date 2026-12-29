@@ -15,6 +15,9 @@
 #include "ggml.h"
 #include "common.h"
 #include "tiled/tiled.h"
+#ifdef GGML_MILLRACE_V2
+#include "millrace/expert.h"
+#endif
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -3026,6 +3029,15 @@ struct ggml_cplan ggml_graph_plan(
 
         if (!ggml_cpu_extra_work_size(n_threads, node, &cur)) {
             switch (node->op) {
+#ifdef GGML_MILLRACE_V2
+                case GGML_OP_CUSTOM:
+                    {
+                        const char * id = ggml_internal_op_id(node);
+                        if (id && strcmp(id, MILLRACE_EXPERT_OP) == 0) {
+                            cur = ggml_row_size(GGML_TYPE_Q8_K, 512) * node->ne[1] * node->ne[2];
+                        }
+                    } break;
+#endif
                 case GGML_OP_CPY:
                 case GGML_OP_DUP:
                     {

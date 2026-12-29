@@ -7,6 +7,9 @@
 #include "ggml.h"
 #include "unary-ops.h"
 #include "vec.h"
+#ifdef GGML_MILLRACE_V2
+#include "millrace/expert.h"
+#endif
 
 #include <algorithm>
 #include <cfloat>
@@ -12248,6 +12251,9 @@ static const struct {
     const char         * id;
     ggml_internal_op_fun fun;
 } ggml_internal_ops[] = {
+#ifdef GGML_MILLRACE_V2
+    { MILLRACE_EXPERT_OP, millrace_compute_experts },
+#endif
     { "ggml_internal_saxpy", ggml_compute_forward_internal_saxpy },
 };
 
