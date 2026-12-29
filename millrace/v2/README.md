@@ -91,3 +91,18 @@ The paired column is the median of four within-round ratios against the referenc
 Use `--snapshot` with `--recall-only` to repeat the streaming request. Use the [launcher](../serve-qwen4.sh) settings with these changes for this CPU experiment. Hide GPU devices, use `--device none -ngl 0 -ngld 0`, omit the GPU cache and tensor override flags, and use `--no-warmup --load-mode mmap -t 2 -tb 2 -Cr 0-1 -Crb 0-1`. Set `GOMP_SPINCOUNT=10000`, a 215% CPU quota, a 10 GiB service cap and zero service swap. The process also maps file pages already cached by the host. Preserve the 65,536-token target and draft contexts, Q4_0 K/V, DFlash2 maximum of two and identical Q4_K_M weights.
 
 This measures a short continuation with an already populated context. It does not time a fresh 65K prefill or predict the full RX 6500 XT serving rate. The eight-row draft cost more time with the same acceptance, so keep it disabled for this workload.
+
+## Paired Q6_K down projection
+
+The original V2 kernel shared Q4_K weight unpacking for pairs of activations. Q6_K down projections still ran two separate dot products. The [AVX2 pair kernel](../../ggml/src/ggml-cpu/arch/x86/quants.c) now unpacks the Q6_K low and high bits once and reuses the scale vector for both activations. It is built only with V2. Single positions still use the original dot product.
+
+A [one-core check](q6-dot.csv) used the first 32 experts from layer zero, 2,048 rows of width 512 per expert, and two independent Q8_K inputs per expert. It compared all 131,072 floats byte for byte with the two individual dot products. Each timing is the mean of three passes over those rows. The test discarded one warmup and alternated the order of the two implementations. Across 16 pairs, the median paired time change was -29.29% for this dot product alone.
+
+The complete expert tests again matched all 336 synthetic and 336 real-weight cases. In the [new expert timings](paired-expert-timings.csv) with both Q4_K and Q6_K pairing, the median time changes against the standard graph were as follows.
+
+| Down weights | One token | Two tokens | Three tokens |
+| --- | ---: | ---: | ---: |
+| Q4_K | +0.13% | -6.90% | -8.30% |
+| Q6_K | +1.63% | -5.17% | -8.96% |
+
+Each table compares against the standard operations in its own run. Subtracting percentages from the earlier table would mix in variation between runs.

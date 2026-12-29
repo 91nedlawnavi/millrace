@@ -26,17 +26,15 @@ template<int width>
 void project(const ggml_tensor * w, int expert, int start, int end, const block_q8_K * a, const block_q8_K * b,
              float * out_a, float * out_b) {
     const auto * weights = static_cast<const char *>(w->data) + expert*w->nb[2] + start*w->nb[1];
-    if (b && w->type == GGML_TYPE_Q4_K) {
+    if (b) {
+        const auto dot = w->type == GGML_TYPE_Q4_K ? ggml_vec_dot_q4_K_q8_K_pair : ggml_vec_dot_q6_K_q8_K_pair;
         for (int i = 0; i < end - start; ++i) {
-            ggml_vec_dot_q4_K_q8_K_pair(width, out_a + i, out_b + i, weights + i*w->nb[1], a, b);
+            dot(width, out_a + i, out_b + i, weights + i*w->nb[1], a, b);
         }
     } else {
         const auto dot = w->type == GGML_TYPE_Q4_K ? ggml_vec_dot_q4_K_q8_K : ggml_vec_dot_q6_K_q8_K;
         for (int i = 0; i < end - start; ++i) {
             dot(width, out_a + i, 0, weights + i*w->nb[1], 0, a, 0, 1);
-            if (b) {
-                dot(width, out_b + i, 0, weights + i*w->nb[1], 0, b, 0, 1);
-            }
         }
     }
 }

@@ -2169,6 +2169,45 @@ void ggml_vec_dot_q4_K_q8_K_pair(int n, float * s0, float * s1, const void * vx,
         *out[k] = hsum_float_8(acc[k]) + _mm_cvtss_f32(v);
     }
 }
+
+#ifdef GGML_MILLRACE_V2
+void ggml_vec_dot_q6_K_q8_K_pair(int n, float * s0, float * s1, const void * vx, const void * vy0, const void * vy1) {
+    assert(n % QK_K == 0);
+    const block_q6_K * x = vx;
+    const block_q8_K * y[2] = { vy0, vy1 };
+    const __m256i mask = _mm256_set1_epi8(15);
+    __m256 acc[2] = { _mm256_setzero_ps(), _mm256_setzero_ps() };
+
+    for (int i = 0; i < n/QK_K; ++i) {
+        const __m128i scales = _mm_loadu_si128((const __m128i *) x[i].scales);
+        __m256i sums[2] = { _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int j = 0; j < QK_K/128; ++j) {
+            const __m256i a = _mm256_loadu_si256((const __m256i *) (x[i].ql + 64*j));
+            const __m256i b = _mm256_loadu_si256((const __m256i *) (x[i].ql + 64*j + 32));
+            const __m256i h = _mm256_loadu_si256((const __m256i *) (x[i].qh + 32*j));
+            const __m256i lo[4] = { a, b, _mm256_srli_epi16(a, 4), _mm256_srli_epi16(b, 4) };
+            const __m256i hi[4] = { _mm256_slli_epi16(h, 4), _mm256_slli_epi16(h, 2), h, _mm256_srli_epi16(h, 2) };
+            for (int l = 0; l < 4; ++l) {
+                const __m256i q = _mm256_or_si256(_mm256_and_si256(lo[l], mask), _mm256_and_si256(hi[l], _mm256_set1_epi8(48)));
+                const __m256i sc = _mm256_cvtepi8_epi16(_mm_shuffle_epi8(scales, get_scale_shuffle(4*j + l)));
+                for (int k = 0; k < 2; ++k) {
+                    const __m256i v = _mm256_loadu_si256((const __m256i *) (y[k][i].qs + 128*j + 32*l));
+                    sums[k] = _mm256_add_epi32(sums[k], _mm256_madd_epi16(sc, _mm256_maddubs_epi16(q, v)));
+                }
+            }
+        }
+        for (int k = 0; k < 2; ++k) {
+            // Subtract the Q6 zero point using the activation block sums.
+            const __m256i bs = _mm256_loadu_si256((const __m256i *) y[k][i].bsums);
+            const __m256i sub = _mm256_slli_epi32(_mm256_madd_epi16(bs, _mm256_cvtepi8_epi16(scales)), 5);
+            const float d = y[k][i].d * GGML_CPU_FP16_TO_FP32(x[i].d);
+            acc[k] = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(_mm256_sub_epi32(sums[k], sub)), acc[k]);
+        }
+    }
+    *s0 = hsum_float_8(acc[0]);
+    *s1 = hsum_float_8(acc[1]);
+}
+#endif
 #endif
 
 void ggml_vec_dot_q4_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
