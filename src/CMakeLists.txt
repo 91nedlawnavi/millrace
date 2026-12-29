@@ -72,6 +72,13 @@ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
 find_package(Threads REQUIRED)
 target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
 
+if (GGML_MILLRACE_V2)
+    if (LLAMA_USE_SYSTEM_GGML OR NOT TARGET ggml-cpu)
+        message(FATAL_ERROR "Millrace V2 needs the bundled ggml-cpu backend")
+    endif()
+    set_property(SOURCE llama-graph.cpp APPEND PROPERTY COMPILE_DEFINITIONS GGML_MILLRACE_V2)
+endif()
+
 if (BUILD_SHARED_LIBS)
     set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_compile_definitions(llama PRIVATE LLAMA_BUILD)

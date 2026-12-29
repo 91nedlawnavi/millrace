@@ -7,6 +7,12 @@
 #include "llama-cparams.h"
 #include "llama-sampler.h"
 
+#ifdef GGML_MILLRACE_V2
+#include "../ggml/src/ggml-cpu/millrace/expert.h"
+#include <cinttypes>
+#include <cstdlib>
+#endif
+
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
 #include "llama-kv-cache-dsa.h"
@@ -2607,6 +2613,39 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // the experts selected by mm_ids, up to the down projection, from the MoE cache if cached
     // ids are the selected experts, for the biases and scales
     auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached) {
+#ifdef GGML_MILLRACE_V2
+        static const bool v2 = [] {
+            const char * env = std::getenv("MILLRACE_V2");
+            const char * tiled = std::getenv("GGML_CPU_TILED_MM_FORCE");
+            return env && std::strcmp(env, "1") == 0 && (!tiled || std::atoi(tiled) != 1);
+        }();
+        // CPU layers use the original IDs. Split layers use only the host misses.
+        if (v2 && sched && arch == LLM_ARCH_QWEN4EXP && type_op == LLM_FFN_SILU &&
+                !gate_up_exps && !gate_exps_b && !up_exps_b && !down_exps_b && loras->empty() &&
+                il >= 0 && il < n_layer && hparams.swiglu_clamp_exp[il] <= 0 && n_tokens < 8 &&
+                (!cached || (!mm_ids && ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU))) {
+            ggml_tensor * routes = cached ? ids : mm_ids;
+            if (!ggml_is_contiguous(routes)) {
+                routes = ggml_cont(ctx0, routes);
+            }
+            const auto plain = [&](ggml_tensor * w) {
+                return w->buffer && ggml_backend_buffer_is_host(w->buffer) &&
+                    !get_weight_scale(w) && !get_input_scale(w) && (!hdmd || !hdmd->rot.count(w)) &&
+                    !prec_policy.prec_acc.count(w) && !prec_policy.prec_src1.count(w);
+            };
+            if (millrace_expert_shapes(gate_exps, up_exps, down_exps, cur, routes) &&
+                    plain(gate_exps) && plain(up_exps) && plain(down_exps)) {
+                ggml_tensor * result = millrace_experts(ctx0, gate_exps, up_exps, down_exps, cur, routes);
+                ggml_backend_t cpu = ggml_backend_sched_get_backend(sched, ggml_backend_sched_get_n_backends(sched) - 1);
+                ggml_backend_sched_set_tensor_backend(sched, result, cpu);
+                if (il == 0 || il + 1 == n_layer) {
+                    LLAMA_LOG_DEBUG("%s: Millrace V2 host experts, layer=%d, tokens=%" PRId64 ", split=%d\n", __func__, il, n_tokens, !cached);
+                }
+                cb(result, "ffn_moe_down", il);
+                return result;
+            }
+        }
+#endif
         ggml_tensor * up = nullptr;
 
         if (gate_up_exps) {

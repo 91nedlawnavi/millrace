@@ -44,3 +44,16 @@ The [local timings](expert-timings.csv) use real weights with synthetic activati
 | Q6_K | -0.45% | -1.82% | -8.07% |
 
 Negative values mean faster. This benchmark excludes the router, attention, GPU, draft model and server. It does not establish generation speed.
+
+## 64K server
+
+Use the same server binary for both arms, with `MILLRACE_V2=0` for the reference. The flag defaults to zero. Enable it only on a build with the V2 backend. The launcher keeps one 65,536-token slot, Q4_0 keys and values, eight selected experts per layer and the two-token DFlash2 cap. Stop any other model server before running this full-device example.
+
+```sh
+MILLRACE_V2=1 MILLRACE_LOAD_MODE=mmap MILLRACE_CACHE_MIB=768 \
+  millrace/serve-qwen4.sh build-v2/bin/llama-server
+```
+
+For a resident comparison with sufficient free RAM and VRAM, use `MILLRACE_LOAD_MODE=none MILLRACE_CACHE_MIB=896` in both arms. Keep lazy loading of the per-layer embeddings enabled. The [I/O and routing flags](../experiments.md) remain independent of V2.
+
+On a CPU layer V2 uses the original selected IDs. With the Vulkan expert cache it processes only host misses while the cached branch retains its normal device kernels. The scheduler still reads the selected IDs back for each cache lookup. The original graph handles other architectures, unsupported layouts, adapters, scaled or transformed weights, explicit precision overrides and larger batches. Look for `Millrace V2 host experts` at debug verbosity (`-lv 5`). A split graph reports `split=1`.
