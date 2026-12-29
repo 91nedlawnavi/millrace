@@ -98,19 +98,43 @@ def complete(prompt, budget, min_cache, **options):
     return text, dict(metrics, wall_seconds=elapsed, timings=times)
 
 
+def check_boundary(prefix):
+    budget = 16
+    turn = tokenize(TURN)
+    tail = tokenize("\nPrint the South Observatory recovery phrase first, then give a detailed inventory plan in ten steps." + END)
+    pad = tokenize("".join(f"Log {i} archived. " for i in range(150)))
+    n_pad = WINDOW - budget - len(prefix) - len(turn) - len(tail)
+    if not 0 <= n_pad <= len(pad):
+        raise ValueError("Inventory snapshot does not fit the boundary check")
+    prompt = prefix + turn + pad[:n_pad] + tail
+    text, metrics = complete(prompt, budget, len(prefix), stream=True, ignore_eos=True)
+    if metrics["timings"]["predicted_n"] != budget or not re.search(r"SILVER\s+MEADOW\s+8\s*2\s*5\s*6", text, re.I):
+        raise RuntimeError("Expected the recovery phrase and all 16 tokens at the context limit")
+    return metrics
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--fresh", action="store_true", help="Evaluate the full synthetic inventory from scratch")
     source.add_argument("--snapshot", type=Path, help="Trusted inventory snapshot inside the test server's slot directory")
-    parser.add_argument("--recall-only", action="store_true", help="Stop after the 32-token streaming request")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--recall-only", action="store_true", help="Stop after the 32-token streaming request")
+    mode.add_argument("--boundary", action="store_true", help="Fill a restored slot to exactly 65,536 tokens")
     args = parser.parse_args()
+    if args.boundary and not args.snapshot:
+        parser.error("--boundary requires --snapshot")
     slots = request("slots")
     if len(slots) != 1 or slots[0]["n_ctx"] != WINDOW or slots[0]["is_processing"] or slots[0].get("n_prompt_tokens", 0) or "id_task" in slots[0]:
         raise RuntimeError("Start an empty single-slot 64K test server on port 18925")
 
     prefix = snapshot_prefix(args.snapshot) if args.snapshot else fresh_prefix()
     summary = {"prefix_tokens": len(prefix), "restored": bool(args.snapshot)}
+    if args.boundary:
+        restore(args.snapshot, len(prefix))
+        summary["boundary"] = check_boundary(prefix)
+        print(json.dumps(summary, indent=2))
+        return
     recall = tokenize((TURN if args.snapshot else "\nEnd of inventory. ") +
                       "Put the South Observatory recovery phrase at the top, then explain the inventory design "
                       "in ten numbered steps with detailed examples." + END)

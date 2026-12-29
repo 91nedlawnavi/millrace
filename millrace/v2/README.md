@@ -1,14 +1,15 @@
 # Millrace V2
 
-This experimental backend targets Qwen4-35B-A3B Q4_K_M with DFlash2 and one 65,536-token slot on the i3-10105F and RX 6500 XT. The eight-token limit below is the size of a verification step. The sequence still has its full context.
+This experimental backend targets Qwen4-35B-A3B Q4_K_M with DFlash2 and one 65,536-token slot on the i3-10105F and RX 6500 XT. The fused operation handles one to seven tokens per step. Longer batches use the standard graph and keep the same context window.
 
 ## CPU route planner
 
 The [Rust planner](../../ggml/src/ggml-cpu/millrace/routes.rs) groups CPU routes for one layer. Each job contains an expert ID and one or two positions in the verification batch. Device positions carry -1 and create no host work. A third use of the same expert starts a new job. The planner uses fixed arrays and has no dependency on the length of the prefix.
 
 ```sh
-rustc --edition 2021 --test ggml/src/ggml-cpu/millrace/routes.rs -o build-millrace/test-routes
-build-millrace/test-routes
+mkdir -p build-v2
+rustc --edition 2021 --test ggml/src/ggml-cpu/millrace/routes.rs -o build-v2/test-routes
+build-v2/test-routes
 ```
 
 The tests include 4,000 randomized masks, all-device and all-shared cases, expert 255, malformed lengths and invalid IDs. A local replay also checked the planner against the [recorded routing workloads](../experiments.md) at 768 MiB and 0.985 CPU share. Reconstructing each input from the job list matched every CPU position, including its original slot.
@@ -26,6 +27,10 @@ Jobs still compute both activations in a pair. The potential saving comes from u
 Build the optional backend on native x86-64 Linux with AVX2, FMA and Rust 2021 support. Follow the [normal build](../README.md) with `-DGGML_MILLRACE_V2=ON` and `-DLLAMA_BUILD_TESTS=ON` in a separate build directory. Rust compiles directly with rustc. The default build needs no Rust toolchain.
 
 ```sh
+cmake -S . -B build-v2 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_VULKAN=ON -DGGML_NATIVE=ON -DGGML_MILLRACE_V2=ON \
+  -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+  -DLLAMA_BUILD_MTMD=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_CONNECT=OFF
 cmake --build build-v2 --target test-millrace-v2 llama-server -j 3
 build-v2/bin/test-millrace-v2
 GOMP_SPINCOUNT=10000 OMP_WAIT_POLICY=PASSIVE OMP_PROC_BIND=TRUE OMP_PLACES=cores \
@@ -106,3 +111,36 @@ The complete expert tests again matched all 336 synthetic and 336 real-weight ca
 | Q6_K | +1.63% | -5.17% | -8.96% |
 
 Each table compares against the standard operations in its own run. Subtracting percentages from the earlier table would mix in variation between runs.
+
+## Exact context limit
+
+Run this on an empty test server with a trusted inventory snapshot and context shifting disabled. Use `--spec-type draft-dflash2` without n-gram drafting to isolate the DFlash2 path. Set `MILLRACE_FULL_BLOCK=1` to exercise its short-block fallback.
+
+```sh
+python3 millrace/v2/probe-64k.py --boundary --snapshot "$MILLRACE_SLOT_DIR/qwen4-near-64k.bin"
+```
+
+Before [the server fix](https://github.com/91nedlawnavi/millrace/commit/ef7e0ffe4), the capacity check used the length of the entire accepted batch while emitting its first token. With the combined n-gram and DFlash2 configuration, the server accepted six proposals and emitted only two of eight requested tokens. The same 65,528-token input now gets all eight. The [context regression tests](../../tools/server/tests/unit/test_ctx_shift.py) reproduced both early stops on the previous binary and passed all eight cases on the patched binary.
+
+These CPU checks used the Q4_K_M target and draft, one 65,536-token slot, a restored prefix of 65,181 tokens and no context shift.
+
+| Draft configuration | Input | Requested | Returned | Accepted / proposed | Truncated |
+| --- | ---: | ---: | ---: | ---: | --- |
+| N-gram and DFlash2 before fix | 65,528 | 8 | 2 | 6 / 6 | Yes |
+| N-gram and DFlash2 after fix | 65,528 | 8 | 8 | 6 / 6 | No |
+| DFlash2 only, streaming | 65,520 | 16 | 16 | 9 / 10 | No |
+| DFlash2 only, one token over capacity | 65,520 | 17 | 16 | 9 / 10 | Yes |
+
+Both 16-token replies recovered the full phrase. The eight-token budget stops partway through the phrase, so those rows check counts only. The DFlash2-only runs drafted at positions 65,529 and 65,532, where an eight-row block would cross the limit.
+
+## Vulkan split check
+
+The active model service stayed online during these tests. With 336 MiB free on the 4 GiB card, a second full GPU instance would not fit. The test placed the last layer's expert cache on Vulkan and kept the draft, output projection, attention and KV on the CPU. Use the CPU comparison settings above with three pinned workers on cores 0-2, `-ub 16`, Vulkan enabled and the following placement flags in place of their CPU equivalents.
+
+```sh
+--device Vulkan0 -ngl 2 -ngld 0 --no-kv-offload --cpu-moe \
+  -ot '^output=CPU,^blk[.]39[.]attn=CPU,^blk[.]39[.]indexer=CPU,per_layer_token_embd=CPU' \
+  --moe-cache-mib 68 --moe-cache-cpu-share 0.985
+```
+
+At `03bcf037c`, the reference and V2 used the same direct routes, pinned staging and batched Vulkan projections. Debug logs showed V2 handling layer 39 host misses. The 32-token reply, schema-constrained lookup and final tool reply matched between these two runs. The result turn reused 65,252 tokens. Peak total VRAM was 3,913.3 MiB with zero sampled GPU evictions or test-process swap. The split reply differed from the CPU-only reply. Disk reads during decode differed between the split runs, so these checks establish functionality only.
