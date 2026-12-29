@@ -105,3 +105,14 @@ Each fresh server received the same 45-token LRU and 60-token calendar requests,
 | AVX2 and Vulkan batching | 15.24 | 15.83 | 25.83 / 28.90 | 215 / 183 |
 
 AVX2 alone reduced mean combined request time from 26.64 to 25.18 seconds (5.5%). Both orders favored AVX2, with a smaller advantage on the second pass. Disk reads also favored AVX2 in each comparison. Two trials per arm leave the size of the kernel's contribution uncertain.
+
+## Restored near-full slot and tool checks
+
+Both servers restored the same synthetic 65,181-token slot, processed a 37-token suffix, recalled the phrase at the beginning of the history, streamed identical 128-token continuations and accepted 77/104 drafts. They then independently restored the slot again and produced a schema-constrained inventory lookup with the expected phrase. The result turn reused 65,252 tokens and returned the supplied status in both cases.
+
+| Setting | Restore s | First token s | Generation tok/s | Continuation reads MiB | Tool call s | Result turn s | Tool requests and restore reads MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous build | 2.18 | 3.64 | 10.59 | 1,305 | 5.78 | 2.51 | 946 |
+| AVX2 and Vulkan batching | 0.51 | 2.40 | 12.54 | 403 | 4.13 | 2.10 | 215 |
+
+First token and wall times exclude restoration. Read counts include restoration. The candidate ran second and read far less data, so treat this as a compatibility check. A separate short OpenAI-compatible chat request with all four compute switches enabled returned the expected inventory function and argument and correctly used the tool result on the next turn. Fresh 65K prefill remains untested on this build.
