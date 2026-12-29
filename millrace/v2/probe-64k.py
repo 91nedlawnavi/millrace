@@ -14,10 +14,14 @@ END = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 TURN = "<|im_end|>\n<|im_start|>user\n"
 
 
-def request(path, body=None):
+def open_request(path, body):
     data = json.dumps(body).encode() if body is not None else None
     req = Request(SERVER + path, data=data, headers={"Content-Type": "application/json"})
-    with CLIENT.open(req, timeout=3600) as response:
+    return CLIENT.open(req, timeout=3600)
+
+
+def request(path, body=None):
+    with open_request(path, body) as response:
         return json.load(response)
 
 
@@ -66,12 +70,32 @@ def complete(prompt, budget, min_cache, **options):
     if len(prompt) + budget > WINDOW:
         raise ValueError("Prompt and reply exceed 65,536 tokens")
     start = monotonic()
-    row = request("completion", dict(prompt=prompt, n_predict=budget, temperature=0, cache_prompt=True, **options))
+    body = dict(prompt=prompt, n_predict=budget, temperature=0, cache_prompt=True, **options)
+    metrics = {"input_tokens": len(prompt)}
+    if body.get("stream"):
+        parts = []
+        with open_request("completion", body) as response:
+            for line in response:
+                if not line.startswith(b"data: "):
+                    continue
+                row = json.loads(line[6:])
+                if row.get("content"):
+                    if not parts:
+                        metrics["first_token_seconds"] = monotonic() - start
+                    parts.append(row["content"])
+                if row.get("stop"):
+                    break
+            else:
+                raise RuntimeError("Stream ended without final timings")
+        text = "".join(parts)
+    else:
+        row = request("completion", body)
+        text = row["content"]
     elapsed = monotonic() - start
     times = row["timings"]
     if row["truncated"] or times["cache_n"] < min_cache or times["cache_n"] + times["prompt_n"] != len(prompt):
         raise RuntimeError(f"Unexpected token counts or truncation {times}")
-    return row["content"], {"input_tokens": len(prompt), "wall_seconds": elapsed, "timings": times}
+    return text, dict(metrics, wall_seconds=elapsed, timings=times)
 
 
 def main():
@@ -79,6 +103,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--fresh", action="store_true", help="Evaluate the full synthetic inventory from scratch")
     source.add_argument("--snapshot", type=Path, help="Trusted inventory snapshot inside the test server's slot directory")
+    parser.add_argument("--recall-only", action="store_true", help="Stop after the 32-token streaming request")
     args = parser.parse_args()
     slots = request("slots")
     if len(slots) != 1 or slots[0]["n_ctx"] != WINDOW or slots[0]["is_processing"] or slots[0].get("n_prompt_tokens", 0) or "id_task" in slots[0]:
@@ -93,9 +118,12 @@ def main():
                    "phrase from the beginning of the inventory. Return the JSON object with name and phrase." + END)
     if args.snapshot:
         restore(args.snapshot, len(prefix))
-    text, summary["recall"] = complete(prefix + recall, 32, len(prefix) if args.snapshot else 0)
+    text, summary["recall"] = complete(prefix + recall, 32, len(prefix) if args.snapshot else 0, stream=True)
     if summary["recall"]["timings"]["predicted_n"] != 32 or not re.search(r"SILVER\s+MEADOW\s+8\s*2\s*5\s*6", text, re.I):
         raise RuntimeError("South Observatory recall failed")
+    if args.recall_only:
+        print(json.dumps(summary, indent=2))
+        return
 
     if args.snapshot:
         restore(args.snapshot, len(prefix))

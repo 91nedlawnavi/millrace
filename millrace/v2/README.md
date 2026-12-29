@@ -75,3 +75,19 @@ python3 millrace/v2/probe-64k.py --snapshot "$MILLRACE_SLOT_DIR/qwen4-near-64k.b
 ```
 
 Fresh mode evaluates 65,181 inventory tokens plus the question and appends the next turn. Snapshot mode starts the recall and tool requests from the same saved prefix. Both check the South Observatory phrase, ask for the North Observatory phrase as a schema-constrained tool argument, and verify the response to a simulated tool result. The probe checks reply budgets, rejects truncation, and requires at least 65,000 cached tokens on both tool turns. It prints timings without prompt or reply text.
+
+## December 29 near-64K replay
+
+The [12 CPU runs](warm-64k.csv) use the V2 build at `9e2086b0d`, before the separate Q6_K pairing experiment. Each fresh process restored the same synthetic 65,181-token inventory, evaluated a 37-token suffix and generated 32 tokens. The response text matched across all runs. Each run accepted 20 of 28 proposals. The reference disables both experiments. All other model and sampling settings stay fixed.
+
+| Configuration | Median generation tok/s | Paired rate change | Median first token | Median request |
+| --- | ---: | ---: | ---: | ---: |
+| Reference | 4.626 | +0.00% | 3.95 s | 10.65 s |
+| V2 | 4.715 | +1.80% | 3.93 s | 10.50 s |
+| V2 with eight-row DFlash2 | 4.069 | -11.95% | 3.94 s | 11.57 s |
+
+The paired column is the median of four within-round ratios against the reference, expressed as a change. Rates use the server's decode timer. The two client timings include prompt processing and exclude slot restore. All 12 server processes read zero bytes from disk during the measured probe and used zero swap. The maximum sampled CPU package temperature was 82 C. Preliminary runs with disk reads and a three-worker trial stopped by a temperature guard are excluded.
+
+Use `--snapshot` with `--recall-only` to repeat the streaming request. Use the [launcher](../serve-qwen4.sh) settings with these changes for this CPU experiment. Hide GPU devices, use `--device none -ngl 0 -ngld 0`, omit the GPU cache and tensor override flags, and use `--no-warmup --load-mode mmap -t 2 -tb 2 -Cr 0-1 -Crb 0-1`. Set `GOMP_SPINCOUNT=10000`, a 215% CPU quota, a 10 GiB service cap and zero service swap. The process also maps file pages already cached by the host. Preserve the 65,536-token target and draft contexts, Q4_0 K/V, DFlash2 maximum of two and identical Q4_K_M weights.
+
+This measures a short continuation with an already populated context. It does not time a fresh 65K prefill or predict the full RX 6500 XT serving rate. The eight-row draft cost more time with the same acceptance, so keep it disabled for this workload.
