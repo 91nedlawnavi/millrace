@@ -60,6 +60,28 @@ def test_ctx_shift_disabled_short_prompt(n_predict: int, n_token_output: int, tr
     assert res.body["truncated"] == truncated
 
 
+@pytest.mark.parametrize("n_predict,expected,truncated", [(7, 7, False), (8, 8, False), (9, 8, True)])
+def test_accepted_draft_at_context_limit(n_predict: int, expected: int, truncated: bool):
+    server.n_ctx = 256
+    server.n_slots = 1
+    server.spec_type = "ngram-simple"
+    server.start()
+    # The last 11 tokens plus the first sampled token match a run followed by more of token 53.
+    prompt = [54]*12 + [53]*24 + [55]*201 + [54]*11
+    res = server.make_request("POST", "/completion", data={
+        "prompt": prompt,
+        "n_predict": n_predict,
+        "temperature": 0,
+        "logit_bias": [[53, 100]],
+        "return_tokens": True,
+    })
+    assert res.status_code == 200
+    assert res.body["timings"]["draft_n_accepted"] == expected - 2
+    assert res.body["timings"]["predicted_n"] == expected
+    assert res.body["tokens"] == [53]*expected
+    assert res.body["truncated"] == truncated
+
+
 def test_ctx_shift_disabled_long_prompt():
     global server
     server.start()
